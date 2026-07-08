@@ -42,6 +42,13 @@
 
 ### 3. 运行大盘分析报告
 
+**方式一：双击批处理文件（推荐）**
+```bash
+# 双击 run_analysis.bat（带环境检测）
+# 或双击 run.bat（快速启动，仅需 Node.js）
+```
+
+**方式二：命令行运行**
 ```bash
 cd iFind-Market-Analysis
 node market_analysis.js
@@ -164,6 +171,8 @@ print(result);
 ```
 iFind-Market-Analysis/
 ├── market_analysis.js      # 🆕 大盘综合分析脚本（核心功能）
+├── run_analysis.bat        # 🪟 Windows 批处理调用（带环境检测）
+├── run.bat                 # 🪟 Windows 快速调用
 ├── call-node.js            # Node.js 数据请求封装（推荐）
 ├── call.py                 # Python 数据请求封装
 ├── mcp_config.json         # 🔑 MCP 认证密钥（需自行配置）
