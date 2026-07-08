@@ -54,6 +54,18 @@ cd iFind-Market-Analysis
 node market_analysis.js
 ```
 
+### 4. 查看历史报告
+
+每次运行结果会自动保存到 `reports/` 目录：
+```
+reports/
+├── 大盘分析_20260708_111749.md   # 文件名包含时间戳
+├── 大盘分析_20260708_111223.md
+└── ...
+```
+
+> 💡 报告为 Markdown 格式，直接用浏览器或文本编辑器打开即可查看。
+
 ---
 
 ## 📊 大盘综合分析
@@ -173,6 +185,7 @@ iFind-Market-Analysis/
 ├── market_analysis.js      # 🆕 大盘综合分析脚本（核心功能）
 ├── run_analysis.bat        # 🪟 Windows 批处理调用（带环境检测）
 ├── run.bat                 # 🪟 Windows 快速调用
+├── reports/                # 📁 自动保存的历史报告（.gitignore）
 ├── call-node.js            # Node.js 数据请求封装（推荐）
 ├── call.py                 # Python 数据请求封装
 ├── mcp_config.json         # 🔑 MCP 认证密钥（需自行配置）

@@ -1,4 +1,6 @@
 const { call } = require('./call-node.js');
+const fs = require('fs');
+const path = require('path');
 
 /**
  * 大盘综合分析查询
@@ -166,7 +168,15 @@ async function main() {
         };
     }
 
-    // ===== 输出报告 =====
+    // ===== 输出报告（捕获日志自动保存） =====
+    const reportLines = [];
+    const _log = console.log;
+    console.log = function(...args) {
+        const line = args.map(a => typeof a === 'object' ? JSON.stringify(a, null, 2) : String(a)).join(' ');
+        reportLines.push(line);
+        _log.apply(console, args);
+    };
+
     console.log("\n" + "=".repeat(62));
     console.log("   📊  大 盘 综 合 分 析 报 告");
     console.log("   " + new Date().toLocaleString("zh-CN"));
@@ -397,6 +407,21 @@ async function main() {
     console.log("\n" + "=".repeat(62));
     console.log("   数据来源: 同花顺 iFinD MCP  | 不构成投资建议");
     console.log("=".repeat(62) + "\n");
+
+    // ── 自动保存报告到本地 ──
+    console.log = _log; // 恢复 console.log
+    try {
+        const now = new Date();
+        const ts = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}${String(now.getSeconds()).padStart(2,'0')}`;
+        const reportDir = path.join(__dirname, 'reports');
+        fs.mkdirSync(reportDir, { recursive: true });
+        const filePath = path.join(reportDir, `大盘分析_${ts}.md`);
+        const content = reportLines.join('\n');
+        fs.writeFileSync(filePath, content, 'utf-8');
+        console.error(`\n📁 报告已保存: ${filePath} (${(content.length / 1024).toFixed(1)}KB)`);
+    } catch (e) {
+        console.error('保存报告失败:', e.message);
+    }
 }
 
 main().catch(console.error);

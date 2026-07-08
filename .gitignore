@@ -28,6 +28,9 @@ Thumbs.db
 .idea/
 *.sublime-*
 
+# ─── 本地报告 ───
+reports/
+
 # ─── 临时脚本 ───
 tmp/
 temp/
