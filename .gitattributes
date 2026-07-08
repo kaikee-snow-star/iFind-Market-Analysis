@@ -1,0 +1,5 @@
+# 统一使用 LF 换行符
+* text=auto eol=lf
+
+# 批处理文件保留 CRLF
+*.bat text eol=crlf

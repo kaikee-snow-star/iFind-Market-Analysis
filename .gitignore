@@ -1,0 +1,34 @@
+# ─── 密钥与配置 ───
+mcp_config.json
+*.local.json
+
+# ─── Python ───
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# ─── Node ───
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ─── 系统文件 ───
+.DS_Store
+Thumbs.db
+*.swp
+*.stackdump
+*.log
+
+# ─── 编辑器 ───
+.vscode/
+.idea/
+*.sublime-*
+
+# ─── 临时脚本 ───
+tmp/
+temp/
+*.tmp
