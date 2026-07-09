@@ -8,7 +8,7 @@ const https = require('https');
 let FEISHU_WEBHOOK_URL = process.env.FEISHU_WEBHOOK_URL || '';
 if (!FEISHU_WEBHOOK_URL) {
     try {
-        const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf-8'));
+        const cfg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config.json'), 'utf-8'));
         FEISHU_WEBHOOK_URL = cfg.feishu_webhook_url || '';
     } catch (e) { /* config.json 不存在或格式错误，忽略 */ }
 }
@@ -1164,7 +1164,7 @@ async function main() {
     try {
         const now = new Date();
         const ts = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}_${String(now.getHours()).padStart(2,'0')}${String(now.getMinutes()).padStart(2,'0')}${String(now.getSeconds()).padStart(2,'0')}`;
-        const reportDir = path.join(__dirname, 'reports');
+        const reportDir = path.join(__dirname, '..', 'reports');
         fs.mkdirSync(reportDir, { recursive: true });
         const filePath = path.join(reportDir, `大盘分析_${ts}.md`);
         const content = reportLines.join('\n');
