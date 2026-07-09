@@ -3,7 +3,7 @@ import math
 from pathlib import Path
 import requests
 
-CONFIG = json.loads((Path(__file__).resolve().parent / "mcp_config.json").read_text(encoding="utf-8"))
+CONFIG = json.loads((Path(__file__).resolve().parent.parent / "mcp_config.json").read_text(encoding="utf-8"))
 AUTH_TOKEN = CONFIG["auth_token"]
 
 BASE = "https://api-mcp.51ifind.com:8643/ds-mcp-servers"

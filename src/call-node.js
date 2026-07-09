@@ -3,7 +3,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 
-const CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'mcp_config.json'), 'utf-8'));
+const CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'mcp_config.json'), 'utf-8'));
 const AUTH_TOKEN = CONFIG.auth_token;
 
 const BASE = "https://api-mcp.51ifind.com:8643/ds-mcp-servers";
