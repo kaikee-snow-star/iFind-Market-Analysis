@@ -1,31 +1,31 @@
 @echo off
 
 echo =====================================================
-echo   [iFinD] 大盘综合分析工具
+echo   [iFinD] Market Analysis Tool
 echo =====================================================
 echo.
 
 cd /d "%~dp0"
 
-echo [1/3] 检查 Node.js...
+echo [1/3] Checking Node.js...
 where node >nul 2>nul
 if %ERRORLEVEL% neq 0 (
-    echo [错误] 未检测到 Node.js 环境！
-    echo 请先安装 Node.js (https://nodejs.org)
+    echo [FAIL] Node.js not found!
+    echo Please install Node.js from https://nodejs.org
     pause
     exit /b 1
 )
-echo [OK] Node.js 已安装
+echo [OK] Node.js found
 
-echo [2/3] 检查密钥...
+echo [2/3] Checking config...
 if not exist "mcp_config.json" (
-    echo [警告] 未找到 mcp_config.json
+    echo [FAIL] mcp_config.json not found!
     pause
     exit /b 1
 )
-echo [OK] 密钥文件存在
+echo [OK] Config found
 
-echo [3/3] 运行分析脚本...
+echo [3/3] Running analysis...
 echo.
 
 node src/market_analysis.js
@@ -33,11 +33,11 @@ node src/market_analysis.js
 if %ERRORLEVEL% equ 0 (
     echo.
     echo =====================================================
-    echo [完成] 报告已生成！
+    echo [DONE] Report generated!
     echo =====================================================
 ) else (
     echo.
-    echo [错误] 执行失败，请检查网络和密钥配置
+    echo [FAIL] Analysis failed. Check network and auth key.
 )
 
 echo.
