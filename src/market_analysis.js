@@ -786,8 +786,7 @@ async function main() {
         const calc = (idx) => {
             const a = parseInt(shRow[idx]) || 0;
             const b = parseInt(szRow[idx]) || 0;
-            const c = parseInt(cybRow?.[idx]) || 0;
-            return a + b + c;
+            return a + b;
         };
         const up = calc(8);
         const down = calc(9);
@@ -1018,8 +1017,8 @@ async function main() {
 
     // ── 生成投资建议（需要 shRow 已赋值） ──
     const shChg_val = parseFloat(shRow?.[4]) || 0;
-    const marketWidth_total = (parseInt(shRow?.[8]) || 0) + (parseInt(szRow?.[8]) || 0) + (parseInt(cybRow?.[8]) || 0)
-        + (parseInt(shRow?.[9]) || 0) + (parseInt(szRow?.[9]) || 0) + (parseInt(cybRow?.[9]) || 0);
+    const marketWidth_total = (parseInt(shRow?.[8]) || 0) + (parseInt(szRow?.[8]) || 0)
+        + (parseInt(shRow?.[9]) || 0) + (parseInt(szRow?.[9]) || 0);
     const recommendations = generateSectorRecommendations(sectorScores, shChg_val, marketWidth_total);
 
     // ── 五、板块轮动追踪（多周期动量分析） ──
@@ -1197,7 +1196,7 @@ async function main() {
         }).filter(Boolean);
 
         // 市场宽度
-        const calcWidth = (idx) => (parseInt(shRow?.[idx]) || 0) + (parseInt(szRow?.[idx]) || 0) + (parseInt(cybRow?.[idx]) || 0);
+        const calcWidth = (idx) => (parseInt(shRow?.[idx]) || 0) + (parseInt(szRow?.[idx]) || 0);
         const up = calcWidth(8), down = calcWidth(9);
         const limitUp = calcWidth(10), limitDown = calcWidth(11);
         const total = up + down;
