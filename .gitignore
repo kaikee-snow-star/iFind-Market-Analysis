@@ -1,5 +1,6 @@
 # ─── 密钥与配置 ───
 mcp_config.json
+config.json
 *.local.json
 
 # ─── Python ───

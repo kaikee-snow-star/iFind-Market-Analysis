@@ -46,6 +46,10 @@ echo.
 echo ⏰ 首次执行可能需要 5-15 秒
 echo.
 
+:: 飞书机器人 Webhook（已迁移至 config.json，无需在此配置）
+:: 如需临时覆盖，可取消注释下一行：
+:: set FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/你的Webhook
+
 :: 运行大盘分析
 node market_analysis.js
 
