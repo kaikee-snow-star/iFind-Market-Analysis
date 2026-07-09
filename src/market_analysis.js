@@ -502,58 +502,60 @@ async function sendFeishuCard(summary) {
         const senti = w.total > 0 && parseFloat(w.upRatio) >= 55 ? 'green'
                     : w.total > 0 && parseFloat(w.upRatio) >= 40 ? 'yellow' : 'red';
 
-        // 1) 关键指数 — 每个指数独立一行，简洁
+        // ── 1) 主要指数 ──
         if (summary.indices.length) {
             const lines = summary.indices.map(i =>
-                `${i.icon} **${i.name}** ${i.price}  ${i.changePct}  ${i.amount}`
+                `${i.icon} ${i.name}  ${i.price}  ${i.changePct}  ${i.amount}`
             );
             els.push({ tag: 'div', text: { tag: 'lark_md', content: '**📊 主要指数**\n' + lines.join('\n') } });
             els.push({ tag: 'hr' });
         }
 
-        // 2) 市场宽度 — 两行，一行数据一行结论
+        // ── 2) 市场宽度 ──
         if (w.total > 0) {
+            const sentimentIcon = parseFloat(w.upRatio) >= 55 ? '🟢' : parseFloat(w.upRatio) >= 40 ? '🟡' : '🔴';
             els.push({ tag: 'div', text: { tag: 'lark_md', content:
-                `**📈 涨跌**  ${w.up}/${w.total} ｜ **🚀 涨停** ${w.limitUp} ｜ **💧 跌停** ${w.limitDown}`
-            }});
-            els.push({ tag: 'div', text: { tag: 'lark_md', content:
-                `上涨占比 **${w.upRatio}%** — ${w.sentiment}`
+                `**📈 市场宽度**\n` +
+                `上涨 ${w.up} ｜ 下跌 ${w.down} ｜ 总计 ${w.total}\n` +
+                `🚀 涨停 ${w.limitUp} ｜ 💧 跌停 ${w.limitDown}\n` +
+                `上涨占比 **${w.upRatio}%**  ${sentimentIcon} ${w.sentiment}`
             }});
             els.push({ tag: 'hr' });
         }
 
-        // 3) 板块 TOP — 三项，一行一项
-        if (summary.topSectors.length || summary.flopSectors.length || summary.activeSectors.length) {
-            const lines = [];
-            if (summary.topSectors.length)
-                lines.push(`🚀 **涨幅**  ${summary.topSectors.map(s => `${s.name} ${s.change}`).join('、')}`);
-            if (summary.flopSectors.length)
-                lines.push(`📉 **跌幅**  ${summary.flopSectors.map(s => `${s.name} ${s.change}`).join('、')}`);
-            if (summary.activeSectors.length)
-                lines.push(`🔥 **资金**  ${summary.activeSectors.map(s => `${s.name} ${s.amount}`).join('、')}`);
-            els.push({ tag: 'div', text: { tag: 'lark_md', content: '**🏭 板块 TOP3**\n' + lines.join('\n') } });
+        // ── 3) 行业板块 TOP5 ──
+        if (summary.topSectors.length) {
+            const top5 = summary.topSectors.map(s => `🟢 ${s.name}  ${s.change}`).join('\n');
+            const flop5 = summary.flopSectors.map(s => `🔴 ${s.name}  ${s.change}`).join('\n');
+            const act5 = summary.activeSectors.map(s => `🔥 ${s.name}  ${s.amount}`).join('\n');
+            els.push({ tag: 'div', text: { tag: 'lark_md', content:
+                `**🏭 行业板块 TOP5**\n` +
+                `【涨幅】\n${top5}\n\n` +
+                `【跌幅】\n${flop5}\n\n` +
+                `【资金活跃】\n${act5}`
+            }});
             els.push({ tag: 'hr' });
         }
 
-        // 3.5) 热门概念
+        // ── 4) 热门概念 ──
         if (summary.concepts?.length) {
             els.push({ tag: 'div', text: { tag: 'lark_md', content:
-                '**📌 热门概念**\n' + summary.concepts.map(c => `${c.icon} ${c.name} ${c.change}`).join('  ')
+                '**📌 热门概念**\n' + summary.concepts.map(c => `${c.icon} ${c.name}  ${c.change}`).join('\n')
             }});
             els.push({ tag: 'hr' });
         }
 
-        // 4) 综合研判 — 每个判断一行
+        // ── 5) 综合研判 ──
         const jLines = [];
-        if (summary.trend) jLines.push(`📌 ${summary.trend}`);
-        if (summary.volume) jLines.push(`📌 ${summary.volume}`);
-        if (summary.hkSummary) jLines.push(`📌 ${summary.hkSummary}`);
+        if (summary.trend) jLines.push(summary.trend);
+        if (summary.volume) jLines.push(summary.volume);
+        if (summary.hkSummary) jLines.push(summary.hkSummary);
         if (jLines.length) {
-            els.push({ tag: 'div', text: { tag: 'lark_md', content: '**🔍 研判**\n' + jLines.join('\n') } });
+            els.push({ tag: 'div', text: { tag: 'lark_md', content: '**🔍 综合研判**\n' + jLines.join('\n') } });
             els.push({ tag: 'hr' });
         }
 
-        // 4.5) 板块轮动
+        // ── 6) 板块轮动 ──
         if (summary.sectorRotation) {
             els.push({ tag: 'div', text: { tag: 'lark_md', content:
                 '**🌊 板块轮动**\n' + summary.sectorRotation
@@ -561,27 +563,27 @@ async function sendFeishuCard(summary) {
             els.push({ tag: 'hr' });
         }
 
-        // 4.6) 投资建议
+        // ── 7) 投资建议 ──
         if (summary.recommendations) {
             els.push({ tag: 'div', text: { tag: 'lark_md', content:
                 '**🎯 投资建议**\n' + summary.recommendations
             }});
         }
 
-        // 5) 异常
+        // ── 8) 异常 ──
         if (summary.errors?.length) {
             els.push({ tag: 'div', text: { tag: 'lark_md', content: `⚠️ ${summary.errors.join('；')}` } });
         }
 
-        // 6) 底部
+        // ── 底部 ──
         els.push({ tag: 'note', elements: [
-            { tag: 'plain_text', content: `${summary.time}  •  数据源 iFinD  •  不构成投资建议` }
+            { tag: 'plain_text', content: `${summary.time}  •  数据源 iFinD MCP  •  不构成投资建议` }
         ]});
 
         const card = {
             msg_type: 'interactive',
             card: {
-                header: { title: { tag: 'plain_text', content: '📊 大盘分析' }, template: senti },
+                header: { title: { tag: 'plain_text', content: '📊 大盘综合分析' }, template: senti },
                 elements: els,
                 config: { wide_screen_mode: true },
             }
@@ -1244,7 +1246,7 @@ async function main() {
 
         // 评分建议
         const recommendStr = recommendations ?
-            `${recommendations.marketAdvice}\n✅ 关注: ${recommendations.top3.map(s => s.name).join('/')}\n⛔ 回避: ${recommendations.bot3.map(s => s.name).join('/')}`
+            `${recommendations.marketAdvice}\n\n✅ **建议关注**\n${recommendations.buyRecs}\n\n⛔ **建议回避**\n${recommendations.avoidRecs}\n\n📌 ${recommendations.rotationAdvice}`
             : '';
 
         await sendFeishuCard({
