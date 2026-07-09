@@ -44,14 +44,13 @@
 
 **方式一：双击批处理文件（推荐）**
 ```bash
-# 双击 run_analysis.bat（带环境检测）
-# 或双击 run.bat（快速启动，仅需 Node.js）
+# 双击 run.bat（带环境检测和友好提示）
 ```
 
 **方式二：命令行运行**
 ```bash
 cd iFind-Market-Analysis
-node market_analysis.js
+node src/market_analysis.js
 ```
 
 ### 4. 查看历史报告
@@ -182,14 +181,14 @@ print(result);
 
 ```
 iFind-Market-Analysis/
-├── market_analysis.js      # 🆕 大盘综合分析脚本（核心功能）
-├── run_analysis.bat        # 🪟 Windows 批处理调用（带环境检测）
-├── run.bat                 # 🪟 Windows 快速调用
+├── src/                    # 📦 源代码目录
+│   ├── market_analysis.js  # 📊 大盘综合分析脚本（核心功能）
+│   ├── call-node.js        # 📡 Node.js 数据请求封装（推荐）
+│   └── call.py             # 🐍 Python 数据请求封装
+├── run.bat                 # 🪟 Windows 批处理调用（双击运行）
 ├── reports/                # 📁 自动保存的历史报告（.gitignore）
-├── call-node.js            # Node.js 数据请求封装（推荐）
-├── call.py                 # Python 数据请求封装
-├── mcp_config.json         # 🔑 MCP 认证密钥（需自行配置）
-├── references/             # 子服务参考文档
+│   └── archive/            # 📦 历史归档报告
+├── references/             # 📚 子服务参考文档
 │   ├── quotes.md           # 高频实时行情
 │   ├── cn_stock.md         # A股数据
 │   ├── fund.md             # 基金数据
@@ -198,7 +197,9 @@ iFind-Market-Analysis/
 │   ├── index.md            # 指数板块数据
 │   ├── edb.md              # 宏观经济/行业经济指标
 │   └── news_notices.md     # 新闻资讯与公告
-├── README.md               # 项目文档（本文件）
+├── SKILL.md                # 🎯 iFinD 金融数据技能定义
+├── config.json             # ⚙️ 飞书 Webhook 配置（用户自行创建）
+├── README.md               # 项目文档
 ├── LICENSE                 # MIT 许可证
 └── .gitignore              # Git 忽略规则
 ```

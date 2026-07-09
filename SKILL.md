@@ -15,8 +15,8 @@ author: iFinD
 
 ## 使用方法
 本 skill 封装了同花顺金融数据MCP服务的调用接口，支持 Python 和 Node.js 两种调用方式：
-- **Node.js方案**：使用 `call-node.js` 脚本（无需额外依赖，使用内置模块）
-- **Python方案**：使用 `call.py` 脚本（需安装 `requests` 库）
+- **Node.js方案**：使用 `src/call-node.js` 脚本（无需额外依赖，使用内置模块）
+- **Python方案**：使用 `src/call.py` 脚本（需安装 `requests` 库）
 - **推荐方案**：当用户未指定python，或不确定python环境时，优先使用Node.js方案
 - **query**：股票基金数据查询工具的 query 参数一般支持多主体、多指标，但不宜超过 5 个
 
