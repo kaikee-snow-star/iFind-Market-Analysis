@@ -36,3 +36,7 @@ reports/
 tmp/
 temp/
 *.tmp
+
+# ─── 杂项 ───
+nul
+.mcp.json
