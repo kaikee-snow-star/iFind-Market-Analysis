@@ -32,6 +32,9 @@ Thumbs.db
 # ─── 本地报告 ───
 reports/
 
+# ─── 雪球缓存 ───
+cache/
+
 # ─── 临时脚本 ───
 tmp/
 temp/

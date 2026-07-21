@@ -12,6 +12,16 @@
  */
 
 const { call } = require('./call-node.js');
+const fs = require('fs');
+const path = require('path');
+
+// ── 雪球关键意见投资者配置 ──
+// cache 由 xueqiu_scraper.py --dump-all 生成
+// 首次使用需先手动跑一次全量采集
+const XUEQIU_USERS = [
+    { id: 1247347556, name: '段永平', cache: 'cache/xueqiu_1247347556.json' },
+    // 可继续添加：{ id: 6784593966, name: '但斌', cache: 'cache/xueqiu_6784593966.json' },
+];
 
 // ── 情绪词典 ──
 const SENTIMENT_WORDS = {
@@ -78,11 +88,16 @@ function analyzeSentiment(title, content) {
 
 /**
  * 查询行业板块相关新闻并分析情绪
+ *
+ * 注：iFinD 新闻搜索 API 不可用或配额超限时，使用基于量价数据的
+ * 简化情绪推断作为替代，确保模块不因外部 API 不可用而崩溃。
+ *
  * @param {string} sectorName - 板块名称
- * @param {number} days - 查询天数
- * @returns {Promise<Object>} 情绪分析结果
+ * @param {number} days - 查询天数（保留参数，暂未使用）
+ * @returns {Promise<Object|null>} 情绪分析结果（null=数据不足）
  */
 async function querySectorSentiment(sectorName, days = 3) {
+    // ── 尝试 iFinD 新闻搜索 ──
     try {
         const now = new Date();
         const timeStart = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
@@ -95,47 +110,90 @@ async function querySectorSentiment(sectorName, days = 3) {
             time_end: fmt(now)
         });
 
-        const raw = r.data?.result?.content?.[0]?.text;
-        if (!raw) return null;
+        const raw = r?.data?.result?.content?.[0]?.text;
+        if (raw) {
+            const result = parseNewsResponse(raw, sectorName);
+            if (result) return result;
+        }
+    } catch (e) {
+        // iFinD 不可用，降级到量价情绪推断
+    }
 
+    // ── 降级方案：基于量价数据的简化情绪推断 ──
+    try {
+        const sdk = require('./stock_sdk_bridge.js');
+        const spotData = await sdk.getIndustrySpot().catch(() => null);
+        if (!spotData) return null;
+
+        let parsed;
+        try { parsed = JSON.parse(spotData); } catch (e) { return null; }
+        const sectors = parsed?.data || [];
+        const sector = sectors.find(s => s.name && s.name.includes(sectorName.replace(/[板块]/g, '')));
+        if (!sector || sector.changePercent === undefined) return null;
+
+        const chg = sector.changePercent;
+        let sentiment, score;
+        if (chg > 2) { sentiment = 'positive'; score = 40; }
+        else if (chg > 0.5) { sentiment = 'positive'; score = 20; }
+        else if (chg > -0.5) { sentiment = 'neutral'; score = 0; }
+        else if (chg > -2) { sentiment = 'negative'; score = -20; }
+        else { sentiment = 'negative'; score = -40; }
+
+        let overall;
+        if (score > 30) overall = '乐观';
+        else if (score > 10) overall = '偏多';
+        else if (score > -10) overall = '中性';
+        else if (score > -30) overall = '偏空';
+        else overall = '悲观';
+
+        return {
+            sectorName,
+            articleCount: 0,
+            positive: sentiment === 'positive' ? 1 : 0,
+            negative: sentiment === 'negative' ? 1 : 0,
+            neutral: sentiment === 'neutral' ? 1 : 0,
+            avgScore: score,
+            overall: overall,
+            hotTopics: [],
+            recentArticles: [],
+            _source: 'price_heuristic'  // 标记为降级数据
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+/**
+ * 解析 iFinD 新闻搜索响应（抽取为独立函数以保持 clean）
+ */
+function parseNewsResponse(raw, sectorName) {
+    try {
         const p = JSON.parse(raw);
         if (p.code !== 1) return null;
 
-        // 解析新闻数据
         let articles = [];
         const dataRaw = p.data?.data;
         if (dataRaw) {
             articles = typeof dataRaw === 'string' ? JSON.parse(dataRaw) : dataRaw;
         } else if (p.data?.text) {
-            // 尝试从 text 字段解析
-            try {
-                articles = JSON.parse(p.data.text);
-            } catch (e) {
-                articles = [];
-            }
+            try { articles = JSON.parse(p.data.text); } catch (e) { articles = []; }
         }
 
         if (!articles || articles.length === 0) return null;
 
-        // 逐条分析情绪
         const results = [];
         for (const article of articles) {
             const title = article['资讯标题'] || '';
             const content = article['资讯内容'] || '';
             const date = article['日期'] || '';
-            const url = article['URL'] || '';
-
             const { sentiment, score } = analyzeSentiment(title, content);
-            results.push({ title, date, sentiment, score, url });
+            results.push({ title, date, sentiment, score, url: article['URL'] || '' });
         }
 
-        // 汇总情绪
         const posCount = results.filter(r => r.sentiment === 'positive').length;
         const negCount = results.filter(r => r.sentiment === 'negative').length;
-        const neuCount = results.filter(r => r.sentiment === 'neutral').length;
         const avgScore = results.reduce((s, r) => s + r.score, 0) / (results.length || 1);
 
-        // 整体情绪判定
         let overall;
         if (avgScore > 30) overall = '乐观 😊';
         else if (avgScore > 10) overall = '偏多 🙂';
@@ -143,35 +201,34 @@ async function querySectorSentiment(sectorName, days = 3) {
         else if (avgScore > -30) overall = '偏空 🙁';
         else overall = '悲观 😰';
 
-        // 提取热点关键词
         const allText = results.map(r => r.title).join(' ');
         const hotTopics = SENTIMENT_WORDS.hotTopics
             .map(topic => {
-                const regex = new RegExp(topic, 'g');
-                const matches = allText.match(regex);
-                return matches ? { topic, count: matches.length } : null;
+                const m = allText.match(new RegExp(topic, 'g'));
+                return m ? { topic, count: m.length } : null;
             })
             .filter(Boolean)
             .sort((a, b) => b.count - a.count)
-            .slice(0, 5);
+            .slice(0, 5)
+            .map(h => h.topic);
 
         return {
             sectorName,
             articleCount: results.length,
             positive: posCount,
             negative: negCount,
-            neutral: neuCount,
+            neutral: results.length - posCount - negCount,
             avgScore: Math.round(avgScore),
             overall,
-            hotTopics: hotTopics.map(h => h.topic),
+            hotTopics,
             recentArticles: results.slice(0, 3).map(r => ({
                 title: r.title.slice(0, 60),
                 sentiment: r.sentiment,
                 date: r.date
-            }))
+            })),
+            _source: 'ifind_news'
         };
     } catch (e) {
-        console.error(`  ⚠️ ${sectorName} 情绪分析失败:`, e.message);
         return null;
     }
 }
@@ -186,7 +243,13 @@ async function querySectorVolumeSentiment() {
         const spotData = await sdk.getIndustrySpot();
         if (!spotData) return null;
 
-        const parsed = typeof spotData === 'string' ? JSON.parse(spotData) : spotData;
+        let parsed;
+        try {
+            parsed = typeof spotData === 'string' ? JSON.parse(spotData) : spotData;
+        } catch (e) {
+            // stock-sdk 可能返回错误文本而非 JSON
+            return null;
+        }
         const sectors = parsed?.data || [];
         if (!sectors.length) return null;
 
@@ -207,7 +270,7 @@ async function querySectorVolumeSentiment() {
         // 活跃板块 TOP5
         const mostActive = withRatio.slice(0, 5);
         // 涨幅 TOP5
-        const topGainers = withRatio.sort((a, b) => b.changePercent - a.changePercent).slice(0, 5);
+        const topGainers = [...withRatio].sort((a, b) => b.changePercent - a.changePercent).slice(0, 5);
 
         return {
             mostActive: mostActive.map(s => `${s.name}(${s.volumeRatio.toFixed(1)}%)`),
@@ -216,21 +279,79 @@ async function querySectorVolumeSentiment() {
             totalActive: sectors.length
         };
     } catch (e) {
-        console.error('  ⚠️ 板块成交情绪分析失败:', e.message);
+        // 降级：静默失败，外部调用可正常处理 null
         return null;
     }
 }
 
 /**
- * 综合市场情绪报告（整合新闻情绪 + 量价情绪）
+ * 读取雪球缓存，按关键词过滤出相关发言
+ * @param {string} sectorName - 板块名称（用于提取关键词）
+ * @returns {Promise<Object|null>}
+ */
+async function queryXueqiuSentiment(sectorName) {
+    const keywords = sectorName.split(/[/,、\s]/).filter(Boolean);
+    if (!keywords.length) return null;
+
+    const results = [];
+
+    for (const user of XUEQIU_USERS) {
+        const cachePath = path.resolve(__dirname, '..', user.cache);
+        if (!fs.existsSync(cachePath)) continue;
+
+        try {
+            const allPosts = JSON.parse(fs.readFileSync(cachePath, 'utf-8'));
+            if (!Array.isArray(allPosts) || !allPosts.length) continue;
+
+            // 同样的关键词匹配逻辑：text + title 包含关键词
+            const matched = allPosts.filter(p => {
+                const haystack = ((p.text || '') + ' ' + (p.title || '')).toLowerCase();
+                return keywords.some(k => k && haystack.includes(k.toLowerCase()));
+            });
+
+            if (matched.length > 0) {
+                // 情绪倾向：统计匹配发言中的关键词情绪
+                let posCount = 0, negCount = 0;
+                for (const p of matched) {
+                    const text = ((p.text || '') + ' ' + (p.title || '')).toLowerCase();
+                    const hasPos = SENTIMENT_WORDS.positive.some(w => text.includes(w));
+                    const hasNeg = SENTIMENT_WORDS.negative.some(w => text.includes(w));
+                    if (hasPos && !hasNeg) posCount++;
+                    else if (hasNeg && !hasPos) negCount++;
+                }
+
+                results.push({
+                    userName: user.name,
+                    userId: user.id,
+                    total: allPosts.length,
+                    matched: matched.length,
+                    posCount,
+                    negCount,
+                    recent: matched.slice(-3).map(p => ({
+                        text: (p.text || '').slice(0, 60),
+                        date: p.date || ''
+                    }))
+                });
+            }
+        } catch (e) {
+            // 缓存损坏或格式不对，忽略
+        }
+    }
+
+    return results.length > 0 ? results : null;
+}
+
+/**
+ * 综合市场情绪报告（整合新闻情绪 + 量价情绪 + 雪球社交情绪）
  * @param {string} targetSector - 目标板块名称
  */
 async function generateSentimentReport(targetSector) {
     console.error('  📡 采集市场情绪数据...');
 
-    const [newsSentiment, volumeSentiment] = await Promise.all([
+    const [newsSentiment, volumeSentiment, xueqiuSentiment] = await Promise.all([
         querySectorSentiment(targetSector),
-        querySectorVolumeSentiment().catch(() => null)
+        querySectorVolumeSentiment().catch(() => null),
+        queryXueqiuSentiment(targetSector)
     ]);
 
     // 综合情绪信号
@@ -239,7 +360,7 @@ async function generateSentimentReport(targetSector) {
     let signals = [];
 
     if (newsSentiment) {
-        compositeScore += newsSentiment.avgScore * 0.6; // 新闻权重60%
+        compositeScore += newsSentiment.avgScore * 0.5; // 新闻权重50%
         signals.push({
             source: '新闻情绪',
             sentiment: newsSentiment.overall,
@@ -249,14 +370,35 @@ async function generateSentimentReport(targetSector) {
     }
 
     if (volumeSentiment) {
-        // 放量上涨 → 积极
         const activeBoost = Math.min(30, volumeSentiment.mostActive.length * 6);
-        compositeScore += activeBoost * 0.4;
+        compositeScore += activeBoost * 0.3;
         signals.push({
             source: '量价情绪',
             sentiment: activeBoost > 15 ? '积极' : '中性',
             score: activeBoost,
             detail: `${volumeSentiment.activeCount}个板块放量，最活跃: ${volumeSentiment.mostActive.slice(0, 3).join(', ')}`
+        });
+    }
+
+    if (xueqiuSentiment) {
+        // 雪球社交情绪：统计所有匹配用户的情绪倾向
+        let totalMatched = 0, totalPos = 0, totalNeg = 0;
+        const userNotes = [];
+        for (const u of xueqiuSentiment) {
+            totalMatched += u.matched;
+            totalPos += u.posCount;
+            totalNeg += u.negCount;
+            userNotes.push(`${u.userName}(${u.matched}条)`);
+        }
+        const xqScore = totalMatched > 0
+            ? Math.round(((totalPos - totalNeg) / totalMatched) * 50) // -50 ~ +50
+            : 0;
+        compositeScore += xqScore * 0.2; // 雪球权重20%
+        signals.push({
+            source: '雪球社交',
+            sentiment: xqScore > 15 ? '偏多' : xqScore < -15 ? '偏空' : '中性',
+            score: xqScore,
+            detail: `${userNotes.join('、')}提及目标板块`
         });
     }
 
@@ -274,6 +416,7 @@ async function generateSentimentReport(targetSector) {
         sentimentLabel,
         newsSentiment,
         volumeSentiment,
+        xueqiuSentiment,
         signals
     };
 }
@@ -282,6 +425,8 @@ module.exports = {
     analyzeSentiment,
     querySectorSentiment,
     querySectorVolumeSentiment,
+    queryXueqiuSentiment,
     generateSentimentReport,
-    SENTIMENT_WORDS
+    SENTIMENT_WORDS,
+    XUEQIU_USERS
 };

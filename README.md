@@ -188,7 +188,12 @@ iFind-Market-Analysis/
 | `market_sentiment.js` | 新闻关键词情绪打分（正面/负面/中性词典） | iFinD news API |
 | `opportunity_alerts.js` | 多条件预警规则引擎（放量下跌/资金涌入/超跌关注等） | 分析结果数据 |
 | `stock_sdk_bridge.js` | 通过子进程调用 stock-sdk-mcp 获取板块深度分析 | stock-sdk-mcp |
+| `ashare_bridge.js` | A 股备用数据源桥接 — 封装腾讯行情 API，iFinD 异常时自动交叉验证 | ashare_data.py |
+| `ashare_data.py` | A 股独立数据源 — 腾讯行情(实时)+ 东方财富(财务/搜索)，零依赖仅 stdlib | curl |
+| `financial_rigor.py` | 财务数据严谨性验证 — 市值验算、多源交叉验证、本福特定律检测、精确 Decimal 运算 | — |
 | `call-node.js` / `call.py` | iFinD MCP 协议层封装（JSON-RPC over stdio/stdin） | — |
+| `ashare_data.py` | A 股独立数据源 — 腾讯行情(实时)+ 东方财富(财务/搜索)，零依赖仅 stdlib | curl |
+| `financial_rigor.py` | 财务数据严谨性验证 — 市值验算、多源交叉验证、本福特定律检测、精确 Decimal 运算 | — |
 
 ---
 

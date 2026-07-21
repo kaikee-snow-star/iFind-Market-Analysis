@@ -161,9 +161,9 @@ function detectMarketAlerts(marketData) {
             type: 'market_volume_panic',
             severity: '🔴 紧急',
             title: '放量下跌预警',
-            description: `上证放量成交 ${(shAmt / 1e8).toFixed(0)}亿，下跌 ${Math.abs(shChange).toFixed(2)}%`,
-            detail: '放量下跌说明抛压沉重，主力资金流出',
-            action: '放量下跌是危险信号，建议减仓观望，等待缩量企稳',
+            description: `上证放量成交 ${(shAmt / 1e8).toFixed(0)}亿，下跌 ${Math.abs(shChange).toFixed(2)}%${limitDown > 50 ? `，跌停${limitDown}家` : ''}`,
+            detail: '放量下跌说明恐慌情绪蔓延，承接力极弱',
+            action: `放量下跌是恐慌情绪蔓延的标志${limitDown > 50 ? `，跌停${limitDown}家说明承接力极弱` : ''}。绝对禁止抄底，等待缩量企稳后（成交额降至8000亿以下且跌停<50家）再评估`,
             score: 95,
         });
     }
@@ -223,20 +223,34 @@ function detectSectorAlerts(sectorScores, sectorHistory, uniqueSectors, fundFlow
 
         if (d5Change === undefined || d5Change === null) continue;
 
-        // ── 趋势突破信号 ──
+        // ── 趋势突破 / 高位放量补跌 ──
         if (d5Change > T.sectorBreakout5d && dailyAvg5 > 0) {
             const volRatio = rtAmount / dailyAvg5;
             if (volRatio > T.sectorBreakoutVol) {
-                alerts.push({
-                    type: 'sector_breakout',
-                    severity: '🔴 紧急',
-                    title: `${name} 趋势突破`,
-                    description: `5日大涨 ${d5Change.toFixed(1)}%，今日放量 ${volRatio.toFixed(1)}x 确认突破`,
-                    detail: `综合评分 ${totalScore}分，今日实时 ${fmtPct(realtimeChange)}`,
-                    action: '放量突破趋势确认，可关注回调低吸机会，注意设置止损',
-                    score: Math.min(100, 60 + d5Change * 3),
-                    sector: name,
-                });
+                // ★ 关键修正：今日大跌+放量=高位出货，不是突破
+                if (realtimeChange < -1.5) {
+                    alerts.push({
+                        type: 'sector_breakdown',
+                        severity: '🔴 紧急',
+                        title: `${name} 高位放量补跌`,
+                        description: `5日大涨 ${d5Change.toFixed(1)}% 后今日暴跌 ${Math.abs(realtimeChange).toFixed(2)}% 且放量 ${volRatio.toFixed(1)}x，典型获利盘涌出`,
+                        detail: `综合评分 ${totalScore}分，高位长阴+放量=出货信号`,
+                        action: '持有者止盈，未持者绝对禁止抄底，等待缩量（量比<0.8）且回踩20日线后再评估',
+                        score: Math.min(100, 60 + d5Change * 3),
+                        sector: name,
+                    });
+                } else {
+                    alerts.push({
+                        type: 'sector_breakout',
+                        severity: '🔴 紧急',
+                        title: `${name} 趋势突破`,
+                        description: `5日大涨 ${d5Change.toFixed(1)}%，今日放量 ${volRatio.toFixed(1)}x 确认突破`,
+                        detail: `综合评分 ${totalScore}分，今日实时 ${fmtPct(realtimeChange)}`,
+                        action: '放量突破趋势确认，可关注回调低吸机会，注意设置止损',
+                        score: Math.min(100, 60 + d5Change * 3),
+                        sector: name,
+                    });
+                }
             } else if (d5Change > T.overbought5d) {
                 // 高动量但成交量不足 → 超买预警
                 alerts.push({
@@ -281,6 +295,23 @@ function detectSectorAlerts(sectorScores, sectorHistory, uniqueSectors, fundFlow
                 score: Math.min(85, 70 + Math.abs(d5Change) * 2),
                 sector: name,
             });
+        }
+
+        // ── 今日巨量暴跌（捕捉5日动量不高但当日暴跌+巨量的高位补跌，如电子-5.59%/6243亿） ──
+        if (realtimeChange < -4 && d5Change > 0 && dailyAvg5 > 0) {
+            const volRatio = rtAmount / dailyAvg5;
+            if (volRatio > 1.5 && !alerts.some(a => a.sector === name && a.type === 'sector_breakdown')) {
+                alerts.push({
+                    type: 'sector_massive_drop',
+                    severity: '🔴 紧急',
+                    title: `${name} 今日巨量暴跌`,
+                    description: `今日暴跌 ${Math.abs(realtimeChange).toFixed(2)}%，成交额 ${(rtAmount / 1e8).toFixed(0)}亿，天量抛售`,
+                    detail: `5日涨幅 ${d5Change.toFixed(1)}%，今日一天吞噬多日涨幅`,
+                    action: '天量抛售，主力资金出逃明显，暂时回避，等缩量止跌后再评估',
+                    score: Math.min(90, 60 + Math.abs(realtimeChange) * 5),
+                    sector: name,
+                });
+            }
         }
 
         // ── 恐慌杀跌信号 ──
