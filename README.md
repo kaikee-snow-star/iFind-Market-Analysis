@@ -163,15 +163,17 @@ reports/
 ```
 iFind-Market-Analysis/
 +-- src/                          # 源代码目录
-|   +-- market_analysis.js        # 大盘综合分析脚本（~2700行，核心功能）
+|   +-- market_analysis.js        # 大盘综合分析脚本（~3850行，核心功能）
+|   +-- xueqiu_data_source.js     # 雪球/stock-sdk 数据聚合层（板块K线回填、概念行情）
+|   +-- stock_sdk_bridge.js       # 双层桥接模块：MCP + HTTP 直连降级
 |   +-- market_sentiment.js       # 市场舆情情绪分析模块
 |   +-- opportunity_alerts.js     # 机会与风险提醒生成模块
-|   +-- stock_sdk_bridge.js       # stock-sdk MCP 桥接模块
+|   +-- ashare_bridge.js          # A 股备用数据源桥接（腾讯行情 API）
+|   +-- ashare_data.py            # A 股独立数据源（腾讯行情 + 东方财富财务）
 |   +-- call-node.js              # Node.js iFinD MCP 调用封装（零依赖）
 |   +-- call.py                   # Python iFinD MCP 调用封装（备选）
 +-- run.bat                       # Windows 批处理一键运行
-+-- reports/                      # 自动保存的历史报告
-|   +-- archive/                  # 历史归档报告
++-- reports/                      # 自动保存的历史报告（gitignored）
 +-- references/                   # iFinD MCP 子服务参考文档
 |   +-- quotes.md, cn_stock.md, fund.md, bond.md, ...
 +-- config.json                   # 飞书 Webhook 配置（用户自行创建）
@@ -184,30 +186,42 @@ iFind-Market-Analysis/
 
 | 文件 | 职责 | 依赖 |
 |:---|:---|:---:|
-| `market_analysis.js` | 核心分析引擎，协调数据采集 + 分析 + 报告生成 + 飞书推送 | iFinD MCP |
+| `market_analysis.js` | 核心分析引擎（~3850行），协调数据采集 + 分析 + 报告生成 + 飞书推送 | iFinD MCP |
+| `xueqiu_data_source.js` | 雪球/stock-sdk 数据源——板块行情、概念板块、K线回填，MCP 降级时自动 fallback | stock-sdk-mcp |
+| `stock_sdk_bridge.js` | 双层数据获取：第1层 stock-sdk MCP + 第2层 免费HTTP API(东方财富/腾讯)直连降级 | stock-sdk-mcp |
 | `market_sentiment.js` | 新闻关键词情绪打分（正面/负面/中性词典） | iFinD news API |
 | `opportunity_alerts.js` | 多条件预警规则引擎（放量下跌/资金涌入/超跌关注等） | 分析结果数据 |
-| `stock_sdk_bridge.js` | 通过子进程调用 stock-sdk-mcp 获取板块深度分析 | stock-sdk-mcp |
 | `ashare_bridge.js` | A 股备用数据源桥接 — 封装腾讯行情 API，iFinD 异常时自动交叉验证 | ashare_data.py |
 | `ashare_data.py` | A 股独立数据源 — 腾讯行情(实时)+ 东方财富(财务/搜索)，零依赖仅 stdlib | curl |
-| `financial_rigor.py` | 财务数据严谨性验证 — 市值验算、多源交叉验证、本福特定律检测、精确 Decimal 运算 | — |
-| `call-node.js` / `call.py` | iFinD MCP 协议层封装（JSON-RPC over stdio/stdin） | — |
-| `ashare_data.py` | A 股独立数据源 — 腾讯行情(实时)+ 东方财富(财务/搜索)，零依赖仅 stdlib | curl |
-| `financial_rigor.py` | 财务数据严谨性验证 — 市值验算、多源交叉验证、本福特定律检测、精确 Decimal 运算 | — |
+| `call-node.js` / `call.py` | iFinD MCP 协议层封装（JSON-RPC over HTTP） | — |
 
 ---
 
 ## 数据源
 
-| 数据 | 接口 | 用途 |
+| 数据 | 接口/模块 | 用途 |
 |:---|:---|:---:|
-| 指数行情 | iFinD `index_data` | 主要指数实时/历史行情 |
-| 行业板块 | iFinD `sector_data` | 申万行业板块行情 |
-| 概念板块 | iFinD `index_data`（动态查询） | 每日 TOP N 热门概念 |
+| 指数行情 | iFinD `index_data` → 腾讯行情 API(备用) | 主要指数实时/历史行情 |
+| 行业板块 | iFinD `sector_data` → K线回填(降级) | 申万行业板块行情 |
+| 概念板块 | iFinD `index_data`（动态查询）+ stock-sdk | 每日 TOP N 热门概念 |
 | 新闻情绪 | iFinD `search_news` | 板块舆情情绪分析 |
 | 板块深度 | stock-sdk `get_sector_analysis` | 板块成分股/深度补充 |
+| 板块K线 | stock-sdk `get_industry_kline`（容错回填） | 今日涨跌幅事后补录 |
 
 ---
+
+## 数据容错机制
+
+系统采用 **4 层数据获取**策略，确保在任意 API 不可用时仍能生成报告：
+
+| 层级 | 数据源 | 用途 | 状态 |
+|:---:|:---|:---|:---:|
+| 1 | iFinD MCP（stock / sector 服务） | 主要数据源：指数、行业、概念板块行情 | 首选 |
+| 2 | 雪球 HTTP API（xueqiu_data_source.js） | 板块 K 线回填、今日涨跌幅降级补偿 | MCP 降级时自动启用 |
+| 3 | 腾讯行情 API（ashare_bridge.js） | 指数行情交叉验证，MCP 无返回时备用 | 异步 fallback |
+| 4 | 东方财富 HTTP API（stock_sdk_bridge.js） | 板块成分股、深度分析补充 | 兜底降级 |
+
+> MCP 不可用时，系统自动进入降级模式：K 线回填今日涨跌幅，量比标记为"数据待补"而非直接报错，确保核心分析逻辑完整输出。
 
 ## 注意事项
 
