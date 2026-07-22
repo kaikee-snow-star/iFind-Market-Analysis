@@ -1,6 +1,8 @@
 const { call } = require('./call-node.js');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const https = require('https');
 const { generateOpportunityAlerts } = require('./opportunity_alerts.js');
 const { generateSentimentReport } = require('./market_sentiment.js');
 const stockSdk = require('./stock_sdk_bridge.js');
