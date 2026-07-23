@@ -854,6 +854,39 @@ async function xueqiuKline(symbol, daysBack = 20) {
     return { data: mapped };
 }
 
+/**
+ * 获取行业板块 PE/估值数据
+ *
+ * 使用 EastMoney 行业板块 API 获取各行业的动态市盈率和总市值。
+ * 用于板块估值分析。
+ *
+ * @returns {Promise<Object|null>} {
+ *   [sectorName]: { name, code, peTTM, totalMarketCap }
+ * }
+ */
+async function getSectorPE() {
+    const url = `${EASTMONEY_CLIST}?fs=m:90+t:2&fields=f12,f14,f9,f20&pz=80&po=1&fid=f3`;
+    let raw;
+    try { raw = await httpsGet(url); } catch (e) { return null; }
+    if (!raw) return null;
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (e) { return null; }
+    const items = parsed?.data?.diff || [];
+    if (!items.length) return null;
+    const result = {};
+    for (const item of items) {
+        if (item.f14) {
+            result[item.f14] = {
+                name: item.f14,
+                code: item.f12 || '',
+                peTTM: item.f9 ?? null,
+                totalMarketCap: item.f20 || 0,
+            };
+        }
+    }
+    return Object.keys(result).length > 0 ? result : null;
+}
+
 module.exports = {
     ping,
     listTools,
@@ -880,4 +913,6 @@ module.exports = {
     // 行情查询
     getHKQuotes,
     getAShareQuotes,
+    // 估值数据
+    getSectorPE,
 };

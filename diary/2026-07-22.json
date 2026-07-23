@@ -1,0 +1,75 @@
+{
+  "date": "2026-07-22",
+  "shChange": 0.07,
+  "szChange": -1.42,
+  "upCount": 1530,
+  "downCount": 3874,
+  "upRatio": "28.3",
+  "limitUp": 47,
+  "limitDown": 8,
+  "shAmount": 1258148130000,
+  "ma5Deviation": 3.3843194360439366,
+  "marketState": "防守",
+  "targetSector": "半导体",
+  "suggestedPosition": "25%",
+  "topSectors": [
+    {
+      "name": "煤炭",
+      "score": "64.7"
+    },
+    {
+      "name": "非银金融",
+      "score": "54.1"
+    },
+    {
+      "name": "钢铁",
+      "score": "53.0"
+    }
+  ],
+  "bottomSectors": [
+    {
+      "name": "国防军工",
+      "score": "13.0"
+    },
+    {
+      "name": "电子",
+      "score": "12.5"
+    },
+    {
+      "name": "机械设备",
+      "score": "12.1"
+    }
+  ],
+  "etfRefData": [
+    {
+      "code": "512480",
+      "name": "半导体ETF",
+      "closePrice": 1.152,
+      "volume": 22913899,
+      "amount": 268788,
+      "high": 1.21,
+      "low": 1.138,
+      "changePercent": 0.7
+    },
+    {
+      "code": "159992",
+      "name": "创新药ETF",
+      "closePrice": 0.88,
+      "volume": 15519309,
+      "amount": 137737,
+      "high": 0.904,
+      "low": 0.866,
+      "changePercent": 0.11
+    },
+    {
+      "code": "159792",
+      "name": "港股通互联网ETF",
+      "closePrice": 0.584,
+      "volume": 50339221,
+      "amount": 297399,
+      "high": 0.603,
+      "low": 0.581,
+      "changePercent": -4.42
+    }
+  ]
+}

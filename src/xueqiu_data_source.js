@@ -48,7 +48,7 @@ const INDEX_SYMBOLS = [
     { code: "000688.SH", name: "科创50",       queryCode: "000688",     source: "overview" },
     { code: "000300.SH", name: "沪深300",      queryCode: "000300",     source: "overview" },
     { code: "HSTECH.HK", name: "恒生科技指数", queryCode: "HSTECH",     source: "hk"      },
-    { code: "H30533.CSI", name: "港股通高股息", queryCode: "",          source: "none"    },
+    { code: "H30533.CSI", name: "港股通高股息", queryCode: "H30533",   source: "ashare"  },
     { code: "000922.CSI", name: "中证红利",     queryCode: "000922",    source: "ashare"  },
     { code: "H30269.CSI", name: "中证软件",     queryCode: "",          source: "none"    },
     { code: "CI005003.CI", name: "中信证券II",  queryCode: "",          source: "none"    },
@@ -287,7 +287,7 @@ async function fetchAll() {
             console.error("  ⚠️ 港股指数获取失败:", e.message);
             return null;
         }),
-        stockSdk.getAShareQuotes(["sh000922"]).catch(e => {
+        stockSdk.getAShareQuotes(["sh000922", "shH30533"]).catch(e => {
             console.error("  ⚠️ 中证红利获取失败:", e.message);
             return null;
         }),
@@ -405,8 +405,31 @@ function buildIndexData(overview, industries, hkData, ashareData) {
     };
 }
 
+/**
+ * 短线风格概念过滤名单
+ * 同花顺概念板块中混入了大量短线交易分类（昨日涨停、连板、打板等），
+ * 这些不是真正的行业/产业概念，在报告中会挤占真正有价值的概念 TOP10 位置。
+ * 使用正则模式匹配进行过滤。
+ */
+const STYLE_CONCEPT_FILTER = [
+    /^昨日/,              // 昨日涨停、昨日连板、昨日首板、昨日打二板以上表现等
+    /打板/,               // 打板系列
+    /连板/,               // 连板系列（含含一字）
+    /首板/,               // 首板系列
+    /炸板/,               // 炸板系列
+    /多板/,               // 多板系列（如最近多板）
+    /^(题材股|强势股|东方财富热股)$/,  // 特定非行业概念
+];
+
+function isStyleConcept(name) {
+    return STYLE_CONCEPT_FILTER.some(pattern => pattern.test(name));
+}
+
 function buildConceptCodes(concepts, topN = 10) {
-    const sorted = [...concepts].sort((a, b) => (a.rank || 999) - (b.rank || 999));
+    const filtered = concepts.filter(c => !isStyleConcept(c.name));
+    // 防止过滤过头：如果全被过滤掉就回退到原始列表
+    const candidates = filtered.length > 0 ? filtered : concepts;
+    const sorted = [...candidates].sort((a, b) => (a.rank || 999) - (b.rank || 999));
     return sorted.slice(0, topN).map(c => [c.code, c.name]);
 }
 
@@ -621,4 +644,4 @@ function buildIndexTrend(overview, hkData) {
     return Object.keys(result).length > 0 ? result : null;
 }
 
-module.exports = { fetchAll, buildIndexData, buildConceptCodes, buildSectorData, NAME_TO_SL };
+module.exports = { fetchAll, buildIndexData, buildConceptCodes, buildSectorData, NAME_TO_SL, STYLE_CONCEPT_FILTER };
