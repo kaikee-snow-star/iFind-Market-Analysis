@@ -612,6 +612,22 @@ async function getSectorFundFlowHistory(symbol) {
 }
 
 /**
+ * 获取大盘资金流向（主力/超大单/大单/中单/小单净流入 + 上证深证收盘）
+ * @returns {Promise<string|null>} JSON 文本 {total, data:[{date, mainNetInflow, ...}]}，data 升序（最新在末尾）
+ */
+async function getMarketFundFlow() {
+    try {
+        const r = await callMcpCached('tools/call', {
+            name: 'get_market_fund_flow',
+            arguments: {}
+        });
+        const text = extractText(r);
+        if (text) { logSource('大盘资金流向', 'MCP'); return text; }
+    } catch (e) { console.error('  ⚠️ [大盘资金流向] MCP 不可用'); }
+    return null;
+}
+
+/**
  * 获取大盘概览
  */
 async function getMarketOverview() {
@@ -906,6 +922,8 @@ module.exports = {
     getMarketOverview,
     getAllAStockQuotes,
     getKlineWithIndicators,
+    // 大盘资金流向
+    getMarketFundFlow,
     // 板块资金流向历史
     getSectorFundFlowHistory,
     // 条件选股
@@ -913,6 +931,8 @@ module.exports = {
     // 行情查询
     getHKQuotes,
     getAShareQuotes,
+    // 腾讯 HTTP K线降级
+    tencentKlineFallback,
     // 估值数据
     getSectorPE,
 };

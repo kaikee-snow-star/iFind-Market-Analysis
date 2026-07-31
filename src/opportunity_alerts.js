@@ -377,8 +377,22 @@ function detectSectorAlerts(sectorScores, sectorHistory, uniqueSectors, fundFlow
  * @param {Array<Object>} sectorAlerts
  * @returns {string} 格式化的报告文本
  */
-function formatAlertReport(marketAlerts, sectorAlerts) {
+function formatAlertReport(marketAlerts, sectorAlerts, upRatio) {
     const allAlerts = [...marketAlerts, ...sectorAlerts];
+    // 去重：同一板块（sector）只保留优先级最高的一条提醒
+    const seenSectors = new Set();
+    const deduped = [];
+    for (const a of allAlerts) {
+        if (a.sector) {
+            if (seenSectors.has(a.sector)) continue;
+            seenSectors.add(a.sector);
+        }
+        deduped.push(a);
+    }
+    // 用去重后的列表替换
+    allAlerts.length = 0;
+    allAlerts.push(...deduped);
+
     if (!allAlerts.length) {
         return (
             '  📋 当前未检测到明显的交易机会或风险信号\n' +
@@ -431,6 +445,12 @@ function formatAlertReport(marketAlerts, sectorAlerts) {
     const important = groups['🟠 重要'].length;
     lines.push(`  📊 共 ${total} 条提醒（紧急 ${urgent} 条 / 重要 ${important} 条）\n`);
 
+    // 大盘过热时，底部反转仅作观察不操作
+    const hasReversal = allAlerts.some(a => a.type === 'sector_reversal');
+    if (upRatio !== undefined && upRatio > 65 && hasReversal) {
+        lines.push(`     📌 以上超跌反弹机会仅作观察，因大盘处于过热区间（上涨占比${upRatio.toFixed(1)}%），暂不执行开仓，等待回调后再评估。\n`);
+    }
+
     return lines.join('\n');
 }
 
@@ -440,7 +460,8 @@ function formatAlertReport(marketAlerts, sectorAlerts) {
 function generateOpportunityAlerts(sectorScores, sectorHistory, uniqueSectors, fundFlow, marketData) {
     const marketAlerts = detectMarketAlerts(marketData);
     const sectorAlerts = detectSectorAlerts(sectorScores, sectorHistory, uniqueSectors, fundFlow);
-    const reportText = formatAlertReport(marketAlerts, sectorAlerts);
+    const marketUpRatio = marketData?.upRatio;
+    const reportText = formatAlertReport(marketAlerts, sectorAlerts, marketUpRatio);
 
     // 返回给飞书的结构化数据
     const criticalAlerts = [...marketAlerts, ...sectorAlerts]

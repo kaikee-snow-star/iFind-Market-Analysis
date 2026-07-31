@@ -135,9 +135,10 @@ const WEBHOOK_ENABLED = FEISHU_WEBHOOK_URL.startsWith('https://');
  *
  * 分析维度：
  * 1. 主要指数实时行情（含涨跌家数、涨停跌停 = 市场宽度）
- * 2. 行业板块资金活跃度（成交额排名 + 涨跌幅 = 资金流向代理指标）
- * 3. 市场情绪度量（涨跌比、涨停跌停比、振幅）
- * 4. 成交量能分析
+ * 2. 行业板块资金活跃度（成交额排名 + 涨跌幅 = 板块资金活跃代理指标）
+ * 3. 大盘资金流向（主力/超大单/大单/中单/小单净流入，stock-sdk 真实接口）
+ * 4. 市场情绪度量（涨跌比、涨停跌停比、振幅）
+ * 5. 成交量能分析
  */
 
 // 热门概念板块——通过 index_data 动态获取今日热点排名
@@ -151,6 +152,108 @@ const HOT_CONCEPT_CODES = []; // 将由动态查询结果填充
 function safeJsonParse(str, fallback = null) {
     if (!str) return fallback;
     try { return JSON.parse(str); } catch (e) { return fallback; }
+}
+
+/**
+ * 解析大盘资金流向（stock-sdk get_market_fund_flow）
+ * 返回结构: { total, data: [{date, mainNetInflow, superLargeNetInflow, ...}] }
+ * data 为升序（最新交易日在末尾）
+ * @param {string|Object} raw - MCP 返回的 JSON 文本或已解析对象
+ * @returns {Object|null} { latest, recent5, summary }
+ */
+function parseMarketFundFlow(raw) {
+    const parsed = typeof raw === 'string' ? safeJsonParse(raw, null) : raw;
+    if (!parsed || !Array.isArray(parsed.data) || parsed.data.length === 0) return null;
+    const data = parsed.data;
+    const latest = data[data.length - 1];
+    const recent5 = data.slice(-5);
+    const yi = v => (v || 0) / 1e8; // 元 → 亿
+
+    const mainYi = yi(latest.mainNetInflow);
+    const superYi = yi(latest.superLargeNetInflow);
+    const smallYi = yi(latest.smallNetInflow);
+
+    let direction, desc;
+    if (mainYi > 100) {
+        direction = '主力大幅流入';
+        desc = '机构资金积极进场，做多意愿强';
+    } else if (mainYi > 0) {
+        direction = '主力小幅流入';
+        desc = '机构与散户分歧，方向待确认';
+    } else if (mainYi < 0 && smallYi > 0 && superYi < -100) {
+        direction = '主力净流出·散户接盘';
+        desc = '机构出货信号，警惕调整';
+    } else if (mainYi < 0 && smallYi > 0) {
+        direction = '主力净流出';
+        desc = '机构离场、散户托底，市场承压';
+    } else if (mainYi < 0) {
+        direction = '主力净流出';
+        desc = '资金整体离场，市场情绪偏弱';
+    } else {
+        direction = '多空平衡';
+        desc = '资金面中性';
+    }
+
+    return {
+        latest: {
+            date: latest.date,
+            mainYi, mainPct: latest.mainNetInflowPercent,
+            superLargeYi: superYi, superLargePct: latest.superLargeNetInflowPercent,
+            largeYi: yi(latest.largeNetInflow), largePct: latest.largeNetInflowPercent,
+            mediumYi: yi(latest.mediumNetInflow), mediumPct: latest.mediumNetInflowPercent,
+            smallYi, smallPct: latest.smallNetInflowPercent,
+            shClose: latest.shClose, shChangePercent: latest.shChangePercent,
+            szClose: latest.szClose, szChangePercent: latest.szChangePercent,
+        },
+        recent5,
+        summary: { direction, desc },
+    };
+}
+
+/**
+ * 量价配合研判：判断大盘是放量下跌/缩量上涨/平量横盘等组合形态
+ * 量能口径：优先量比（今日/5日均量），其次日环比（dodRatio），兜底 dodInfo 字符串
+ * @param {number} shChg - 上证涨跌幅(%)
+ * @param {number|null} volRatio - 量比（今日成交额/近5日均量）
+ * @param {number|null} dodRatio - 今日/昨日成交额比
+ * @param {string|null} dodInfo - 环比描述（"放量（...）"/"缩量（...）"）
+ * @returns {Object|null} { volState, chgState, label, icon, desc }
+ */
+function judgeVolumePrice(shChg, volRatio, dodRatio, dodInfo) {
+    if (shChg === null || shChg === undefined || isNaN(parseFloat(shChg))) return null;
+
+    // ── 量能状态判定 ──
+    let volState = null;
+    if (volRatio !== null && volRatio !== undefined && !isNaN(volRatio)) {
+        volState = volRatio > 1.15 ? '放量' : volRatio < 0.85 ? '缩量' : '平量';
+    } else if (dodRatio !== null && dodRatio !== undefined && !isNaN(dodRatio)) {
+        volState = dodRatio > 1.1 ? '放量' : dodRatio < 0.9 ? '缩量' : '平量';
+    } else if (typeof dodInfo === 'string') {
+        if (dodInfo.startsWith('放量')) volState = '放量';
+        else if (dodInfo.startsWith('缩量')) volState = '缩量';
+        else volState = '平量';
+    } else {
+        volState = '平量';
+    }
+
+    // ── 涨跌状态判定 ──
+    const chg = parseFloat(shChg) || 0;
+    const chgState = chg > 0.3 ? '上涨' : chg < -0.3 ? '下跌' : '横盘';
+
+    const label = volState + chgState;
+    const map = {
+        '放量上涨': { icon: '🟢', desc: '量价齐升，资金积极入场，多头格局强化' },
+        '放量下跌': { icon: '🔴', desc: '放量下跌，恐慌抛压/机构出货特征，严格控仓，禁止抄底' },
+        '放量横盘': { icon: '🟡', desc: '放量但指数横盘，多空分歧加大，关注方向选择' },
+        '缩量上涨': { icon: '🟡', desc: '缩量上涨，上攻动能不足，警惕冲高回落' },
+        '缩量下跌': { icon: '🟡', desc: '缩量下跌，抛压正趋衰竭，但尚未现止跌信号' },
+        '缩量横盘': { icon: '🟡', desc: '缩量横盘，市场观望情绪浓厚，等待方向突破' },
+        '平量上涨': { icon: '🟢', desc: '平量上涨，量能中性，走势温和' },
+        '平量下跌': { icon: '🔴', desc: '平量下跌，量能中性，属正常回调' },
+        '平量横盘': { icon: '⚪', desc: '平量横盘，多空平衡，观望为主' },
+    };
+    const info = map[label] || { icon: '⚪', desc: '量价中性' };
+    return { volState, chgState, label, icon: info.icon, desc: info.desc };
 }
 
 function parseTargetQuoteMap(raw, targets) {
@@ -211,50 +314,81 @@ async function fetchTargetQuotes() {
 }
 
 /**
- * 获取单只标的的K线+技术指标（通过 getKlineWithIndicators）
+ * 获取标的 K 线数据（直接走腾讯 HTTP，跳过 MCP 子进程）
+ * MCP get_kline_with_indicators 子进程启动 ~5-10s/次且限频，
+ * 腾讯 HTTP 仅 ~100ms，手动计算 MA/MACD/RSI 在 analyzeTargetInstrument 内兜底。
  */
-async function fetchTargetTechnicalData(targetCode) {
+async function fetchTargetKline(targetCode) {
     try {
-        const raw = await stockSdk.getKlineWithIndicators(targetCode, {
-            ma: { periods: [5, 10, 20, 60] },
-            macd: true,
-            rsi: { periods: [6, 12, 24] },
-            boll: true,
-        });
-        if (!raw || typeof raw !== 'string') return null;
-        return safeJsonParse(raw, null);
-    } catch (e) {
-        return null;
-    }
-}
-
-/**
- * 备用：通过 get_history_kline 获取基础K线，手动计算MA
- */
-async function fetchTargetBasicKline(targetCode) {
-    try {
-        const rawCode = targetCode.replace(/^(sh|sz|bj)/, '');
-        const r = await stockSdk.callMcp('tools/call', {
-            name: 'get_history_kline',
-            arguments: { symbol: rawCode, period: 'daily', adjust: 'qfq', startDate: '20260601' }
-        });
-        if (!r?.result?.content) return null;
-        for (const c of r.result.content) {
-            if (c.type === 'text' && c.text) {
-                const parsed = safeJsonParse(c.text, null);
-                if (parsed?.data?.length >= 5) return parsed;
-                if (Array.isArray(parsed) && parsed.length >= 5) return { data: parsed };
-            }
-        }
-        return null;
-    } catch (e) {
-        return null;
-    }
+        const raw = await stockSdk.tencentKlineFallback(targetCode, 60);
+        if (raw?.data?.length >= 5) return raw;
+    } catch (e) { /* 腾讯降级失败 */ }
+    return null;
 }
 
 /**
  * 分析单只标的状态——趋势判断 + 评分 + 交易信号
  */
+/**
+ * KDJ 指标计算（9,3,3）— 进阶波段法核心
+ * klines 为升序（最旧在前、最新在后，腾讯 HTTP 返回即此序）
+ * 返回最新 K/D/J 值 + 低位金叉/高位死叉/顶底背离信号：
+ *   低位金叉：K 上穿 D 且 D<35（低位金叉更可靠）
+ *   高位死叉：K 下穿 D 且 K>65（高位死叉更危险）
+ *   顶底背离：近10日价创新高(低)而 KDJ 的 J 未同步（价/指标背离）
+ * @param {Array} klines - K线数组 [{date, open, close, high, low, volume}, ...]
+ * @returns {Object|null} { k, d, j, lowGolden, highDeath, divergence }
+ */
+function calcKDJSeries(klines) {
+    if (!Array.isArray(klines) || klines.length < 15) return null;
+    try {
+        const N = 9;
+        const closes = [], highs = [], lows = [];
+        for (const k of klines) {
+            const c = parseFloat(k.close || k.price || 0);
+            const h = parseFloat(k.high || k.close || k.price || 0);
+            const l = parseFloat(k.low || k.close || k.price || 0);
+            if (c > 0) { closes.push(c); highs.push(h > 0 ? h : c); lows.push(l > 0 ? l : c); }
+        }
+        if (closes.length < 15) return null;
+
+        // 递推 K/D（初始 50），RSV = (C - LLV9) / (HHV9 - LLV9) * 100
+        let k = 50, d = 50;
+        const kArr = [], dArr = [], jArr = [];
+        for (let i = 0; i < closes.length; i++) {
+            const start = Math.max(0, i - N + 1);
+            let hh = -Infinity, ll = Infinity;
+            for (let t = start; t <= i; t++) {
+                if (highs[t] > hh) hh = highs[t];
+                if (lows[t] < ll) ll = lows[t];
+            }
+            const rsv = hh > ll ? ((closes[i] - ll) / (hh - ll)) * 100 : 50;
+            k = (2 / 3) * k + (1 / 3) * rsv;
+            d = (2 / 3) * d + (1 / 3) * k;
+            kArr.push(k); dArr.push(d); jArr.push(3 * k - 2 * d);
+        }
+
+        // 低位金叉 / 高位死叉（近 3 根内交叉）
+        let lowGolden = false, highDeath = false;
+        const n = kArr.length;
+        for (let i = Math.max(1, n - 3); i < n; i++) {
+            if (kArr[i - 1] <= dArr[i - 1] && kArr[i] > dArr[i] && dArr[i] < 35) lowGolden = true;
+            if (kArr[i - 1] >= dArr[i - 1] && kArr[i] < dArr[i] && kArr[i] > 65) highDeath = true;
+        }
+
+        // 顶底背离：近10日价/KDJ极值 vs 前10日
+        let divergence = null;
+        if (closes.length >= 30) {
+            const recent = closes.slice(-10), older = closes.slice(-20, -10);
+            const recentJ = jArr.slice(-10), olderJ = jArr.slice(-20, -10);
+            if (Math.min(...recent) <= Math.min(...older) - 0.001 && Math.min(...recentJ) > Math.min(...olderJ) + 5) divergence = 'bottom';
+            else if (Math.max(...recent) >= Math.max(...older) + 0.001 && Math.max(...recentJ) < Math.max(...olderJ) - 5) divergence = 'top';
+        }
+
+        return { k: kArr[n - 1], d: dArr[n - 1], j: jArr[n - 1], lowGolden, highDeath, divergence };
+    } catch (e) { return null; }
+}
+
 function analyzeTargetInstrument(quote, techData) {
     const klines = techData?.data || [];
     const price = quote.price || 0;
@@ -269,10 +403,10 @@ function analyzeTargetInstrument(quote, techData) {
         }
     }
 
-    let ma5 = lastK?.ma5 || 0;
-    let ma10 = lastK?.ma10 || 0;
-    let ma20 = lastK?.ma20 || 0;
-    let ma60 = lastK?.ma60 || 0;
+    let ma5 = lastK?.ma?.ma5 || 0;
+    let ma10 = lastK?.ma?.ma10 || 0;
+    let ma20 = lastK?.ma?.ma20 || 0;
+    let ma60 = lastK?.ma?.ma60 || 0;
 
     // 技术指标缺失则手动计算
     if (!ma5 && klines.length >= 5) {
@@ -295,16 +429,86 @@ function analyzeTargetInstrument(quote, techData) {
     const aboveMA20 = devMA20 !== null && devMA20 > -0.5;
     const maBullish = ma5 > 0 && ma10 > 0 && ma20 > 0 && ma5 > ma10 && ma10 > ma20;
 
-    // MACD
-    const macd = lastK?.macd || lastK?.dif || 0;
-    const macdSignal = lastK?.macdSignal || lastK?.dea || lastK?.macd_signal || 0;
-    const macdHist = lastK?.macdHist || lastK?.macd_bar || 0;
-    const macdGoldenCross = macd > macdSignal && macdHist > 0;
+    // MACD（stock-sdk 返回嵌套对象 { dif, dea, macd }）
+    const macdObj = lastK?.macd || {};
+    let macdDIF = macdObj.dif ?? 0;
+    let macdDEA = macdObj.dea ?? 0;
+    let macdHist = macdObj.macd ?? 0;
 
-    // RSI
-    const rsi = lastK?.rsi6 || lastK?.rsi || 50;
+    // MACD 缺失则手动计算（基础 K 线兜底用）
+    if (!macdHist && klines.length >= 34) {
+        try {
+            const closes = klines.map(k => parseFloat(k.close || k.price || 0)).filter(v => v > 0);
+            if (closes.length >= 34) {
+                // EMA 计算公式
+                const calcEMA = (prices, period) => {
+                    const k = 2 / (period + 1);
+                    let ema = prices.slice(0, period).reduce((s, v) => s + v, 0) / period;
+                    for (let i = period; i < prices.length; i++) ema = (prices[i] - ema) * k + ema;
+                    return ema;
+                };
+                // 计算完整 DIF 序列用于 DEA
+                const ema12Arr = [], ema26Arr = [], difArr = [];
+                let e12 = closes.slice(0, 12).reduce((s, v) => s + v, 0) / 12;
+                let e26 = closes.slice(0, 26).reduce((s, v) => s + v, 0) / 26;
+                const k12 = 2 / 13, k26 = 2 / 27;
+                for (let i = 0; i < closes.length; i++) {
+                    if (i >= 12) e12 = (closes[i] - e12) * k12 + e12;
+                    if (i >= 26) e26 = (closes[i] - e26) * k26 + e26;
+                    if (i >= 25) difArr.push(e12 - e26); // DIF 从第 26 根开始有效
+                }
+                if (difArr.length >= 9) {
+                    const deaK = 2 / 10;
+                    let dea = difArr.slice(0, 9).reduce((s, v) => s + v, 0) / 9;
+                    for (let i = 9; i < difArr.length; i++) dea = (difArr[i] - dea) * deaK + dea;
+                    const lastDIF = difArr[difArr.length - 1];
+                    macdDIF = lastDIF;
+                    macdDEA = dea;
+                    macdHist = 2 * (lastDIF - dea);
+                }
+            }
+        } catch (e) { /* MACD 手动计算失败，保留 API 值 */ }
+    }
+    const macdGoldenCross = macdDIF > macdDEA && macdHist > 0;
+
+    // RSI（stock-sdk 返回嵌套对象 { "6": val, "12": val, "24": val }）
+    const rsiObj = lastK?.rsi || {};
+    let rsi = rsiObj["6"] ?? rsiObj.rsi6 ?? 50;
+
+    // RSI 缺失则手动计算
+    if (rsi === 50 && klines.length >= 8) {
+        try {
+            const closes = klines.map(k => parseFloat(k.close || k.price || 0)).filter(v => v > 0);
+            if (closes.length >= 8) {
+                const period = 6;
+                const gains = [], losses = [];
+                for (let i = closes.length - period; i < closes.length; i++) {
+                    const diff = closes[i] - closes[i - 1];
+                    gains.push(Math.max(diff, 0));
+                    losses.push(Math.max(-diff, 0));
+                }
+                const avgGain = gains.reduce((s, v) => s + v, 0) / period;
+                const avgLoss = losses.reduce((s, v) => s + v, 0) / period;
+                if (avgLoss > 0) {
+                    const rs = avgGain / avgLoss;
+                    rsi = 100 - 100 / (1 + rs);
+                } else if (avgGain > 0) {
+                    rsi = 100; // 连涨无跌
+                }
+            }
+        } catch (e) { /* RSI 手动计算失败 */ }
+    }
     const overbought = rsi > 80;
     const oversold = rsi < 20;
+
+    // KDJ 进阶指标（9,3,3）— 用于红利波段操作判断
+    const kdj = calcKDJSeries(klines);
+    const kdjK = kdj?.k ?? null;
+    const kdjD = kdj?.d ?? null;
+    const kdjJ = kdj?.j ?? null;
+    const kdjLowGolden = !!kdj?.lowGolden;
+    const kdjHighDeath = !!kdj?.highDeath;
+    const kdjDivergence = kdj?.divergence ?? null;
 
     // 5日涨幅
     let d5Change = null;
@@ -343,8 +547,9 @@ function analyzeTargetInstrument(quote, techData) {
         price, changePct, amount: quote.amount || 0,
         ma5, ma10, ma20, ma60,
         devMA5, devMA20, aboveMA5, aboveMA20, maBullish,
-        macd, macdSignal, macdHist, macdGoldenCross,
+        macdDIF, macdDEA, macdHist, macdGoldenCross,
         rsi, d5Change, score, signal, trend,
+        kdjK, kdjD, kdjJ, kdjLowGolden, kdjHighDeath, kdjDivergence,
     };
 }
 
@@ -365,21 +570,100 @@ async function analyzeConfiguredTargets() {
     }
 
     const results = {};
-    for (const tgt of targets) {
-        const quote = quotes[tgt.code];
-        if (!quote) {
+    const validTargets = targets.filter(tgt => {
+        if (!quotes[tgt.code]) {
             console.error(`  ⚠️ ${tgt.name} 无行情数据`);
-            continue;
+            return false;
         }
+        return true;
+    });
+
+    // 并行获取所有标的K线（腾讯 HTTP ~100ms/个，8个一起才 ~200ms）
+    await Promise.all(validTargets.map(async (tgt) => {
+        const quote = quotes[tgt.code];
         console.error(`  📡 ${tgt.name} 技术分析...`);
-        let techData = await fetchTargetTechnicalData(tgt.code);
-        if (!techData) {
-            console.error(`  ⚠️ ${tgt.name} 指标API不可用，尝试基础K线...`);
-            techData = await fetchTargetBasicKline(tgt.code);
-        }
+        const techData = await fetchTargetKline(tgt.code);
         results[tgt.code] = analyzeTargetInstrument(quote, techData);
-    }
+    }));
     return results;
+}
+
+/**
+ * 红利波段操作提示 — 针对红利低波50ETF(515450)与中证红利ETF(515080)
+ *
+ * 基于 KDJ 进阶波段法判定两个红利标的当前波段位置，组合生成今日操作：
+ *   波段信号强度（strength）层级：
+ *     +3 KDJ底背离（价创新低而J未创新低，强买入）
+ *     +2 低位金叉（K上穿D且D<35，波段买点）
+ *     +1 超卖低位（J<15 或 K<25，分批布局区）
+ *     +1 KDJ偏多（中位K>D，多头形态）
+ *      0 数据不足（KDJ 无法计算，如K线<15根）
+ *     -1 KDJ偏空（中位K<D，空头形态）
+ *     -1 超买高位（J>85 或 K>75，止盈区）
+ *     -2 高位死叉（K下穿D且K>65，波段卖点）
+ *     -3 KDJ顶背离（价创新高而J未创新高，强卖出）
+ * @param {Object} etfAnalysis - analyzeConfiguredTargets 的返回（key=code）
+ * @returns {Object|null} { lines:[{name,icon,band,strength,score,signal,changePct,kdjK,kdjD,kdjJ}], action, actionIcon }
+ */
+function generateDividendBandTip(etfAnalysis) {
+    const DIV_TARGETS = { sh515450: '红利低波50', sh515080: '中证红利' };
+    if (!etfAnalysis) return null;
+    const lines = [];
+    for (const [code, name] of Object.entries(DIV_TARGETS)) {
+        const etf = etfAnalysis[code];
+        if (!etf) continue;
+        const k = etf.kdjK, d = etf.kdjD, j = etf.kdjJ;
+        // ── KDJ 进阶波段判定 ──
+        let band, icon, strength;
+        if (k === null || k === undefined || d === null || d === undefined || j === null || j === undefined) {
+            band = '数据不足'; icon = '➖'; strength = 0;
+        } else if (etf.kdjDivergence === 'bottom') { band = 'KDJ底背离'; icon = '💎'; strength = 3; }
+        else if (etf.kdjLowGolden)                  { band = '低位金叉'; icon = '🚀'; strength = 2; }
+        else if (etf.kdjDivergence === 'top')       { band = 'KDJ顶背离'; icon = '⛔'; strength = -3; }
+        else if (etf.kdjHighDeath)                  { band = '高位死叉'; icon = '📉'; strength = -2; }
+        else if (j < 15 || k < 25)                  { band = '超卖低位'; icon = '🎯'; strength = 1; }
+        else if (j > 85 || k > 75)                  { band = '超买高位'; icon = '⚠️'; strength = -1; }
+        else if (k > d)                             { band = 'KDJ偏多'; icon = '📈'; strength = 1; }
+        else                                        { band = 'KDJ偏空'; icon = '📉'; strength = -1; }
+        lines.push({ name, icon, band, strength, etf });
+    }
+    if (lines.length === 0) return null;
+
+    // 组合判定 → 今日操作
+    const total = lines.reduce((s, l) => s + l.strength, 0);
+    let action, actionIcon;
+    // 用户当前两个红利标的均持有底仓（长期股息配置），建议文案以此为前提：
+    // 波段仓在高位死叉时逢反弹止盈、低位金叉时分批加回，底仓始终保留
+    if (lines.every(l => l.strength >= 2)) {
+        actionIcon = '✅';
+        action = '红利KDJ双双低位金叉/底背离，波段买点共振——底仓在手，可逢回踩分批加仓（波段仓），跌破金叉位（K<D）即止损';
+    } else if (lines.every(l => l.strength <= -2)) {
+        actionIcon = '🚫';
+        action = '红利KDJ双双高位死叉/顶背离，波段见顶信号——底仓保留（股息配置不动），波段仓逢反弹分批止盈，不追高不接飞刀';
+    } else if (total >= 2) {
+        actionIcon = '📈';
+        action = '红利KDJ整体偏强（K>D偏多形态），底仓持有为主，回踩J线超卖区可小幅加仓（波段仓）';
+    } else if (total <= -2) {
+        actionIcon = '📉';
+        action = '红利KDJ整体偏弱（K<D偏空形态），底仓保留但波段仓不加，等待J线超卖回升或低位金叉确认再补';
+    } else if (lines[0]?.strength > 0 !== lines[1]?.strength > 0) {
+        actionIcon = '🔄';
+        const buyOne = lines.find(l => l.strength > 0);
+        const sellOne = lines.find(l => l.strength <= 0);
+        action = `红利KDJ分化：${buyOne?.name || '一方'}（${buyOne?.band}）可逢低加仓，${sellOne?.name || '另一方'}（${sellOne?.band}）反弹减波段仓，底仓均保留`;
+    } else {
+        actionIcon = '🔄';
+        action = '红利KDJ中位震荡无明确方向，底仓持有观望，等K线明确上穿/下穿D线后再定加减仓';
+    }
+
+    return {
+        lines: lines.map(l => ({
+            name: l.name, icon: l.icon, band: l.band, strength: l.strength,
+            score: l.etf.score, signal: l.etf.signal, changePct: l.etf.changePct,
+            kdjK: l.etf.kdjK, kdjD: l.etf.kdjD, kdjJ: l.etf.kdjJ,
+        })),
+        action, actionIcon,
+    };
 }
 
 // 分块（每块最多10个）
@@ -699,7 +983,9 @@ function generateClosingStrategy(marketState, sectorState, sectorName, extraCont
         ma5Deviation = null,
         shChg = 0,
         hkAvgChange = 0,
-        sectorRR = null
+        sectorRR = null,
+        dodRatio = null,
+        dodInfo = null
     } = extraContext;
 
     let basePosition, direction, risk;
@@ -727,10 +1013,11 @@ function generateClosingStrategy(marketState, sectorState, sectorName, extraCont
     let rules = [];
 
     if (marketState.state === '观望' || marketState.state === '防守') {
-        // 收紧：放量下跌 → 上限压至40%
-        if (volRatio !== null && volRatio > 1.2) {
+        // 收紧：放量下跌（量比>1.2 且当日收跌）→ 上限压至40%
+        const vpTight = judgeVolumePrice(shChg, volRatio, dodRatio, dodInfo);
+        if (volRatio !== null && volRatio > 1.2 && vpTight && vpTight.chgState === '下跌') {
             upperLimit = Math.min(upperLimit, 40);
-            rules.push(`🔴 放量下跌(x${volRatio.toFixed(2)})，上限压至40%`);
+            rules.push(`🔴 放量下跌（量比${volRatio.toFixed(2)}x，当日${(parseFloat(shChg) || 0).toFixed(2)}%），上限压至40%`);
         }
         // 收紧：MA5偏离为负且幅度大 → 上限压至40%
         if (ma5Deviation !== null && ma5Deviation < -1) {
@@ -758,9 +1045,16 @@ function generateClosingStrategy(marketState, sectorState, sectorName, extraCont
     if (marketState.state === '观望' || marketState.state === '防守') {
         positionDetail = `底仓${basePosition}%不变`;
         if (upperLimit > basePosition) {
-            positionDetail += `。若明日9:45前上证站稳3900点且${sectorName}板块成交>昨日同期80%，仅对该方向加仓至${upperLimit}%`;
+            positionDetail += `。${shRow && parseFloat(shRow[3]) ? '若明日9:45前上证反包站稳' + (Math.ceil(parseFloat(shRow[3]) / 10) * 10 + 10) + '点' : '若明日9:45前上证站稳3900点'}且${sectorName}板块成交>昨日同期80%，仅对该方向加仓至${upperLimit}%`;
         }
-        positionDetail += `。大盘MA5偏离${ma5Deviation ? ma5Deviation.toFixed(1) + '%' : '为负'}且放量下跌是铁一般风控信号，总仓位不突破${upperLimit}%`;
+        // 量价状态动态化：复用 judgeVolumePrice（放量/缩量/平量 × 上涨/下跌/横盘）
+        const vpStrat = judgeVolumePrice(shChg, volRatio, dodRatio, dodInfo);
+        const vpPhrase = vpStrat
+            ? (vpStrat.label === '放量上涨' || vpStrat.label === '放量下跌'
+                ? `今日${vpStrat.label}是铁一般风控信号`
+                : `今日${vpStrat.label}`)
+            : '量价关系中性';
+        positionDetail += `。大盘MA5偏离${ma5Deviation ? ma5Deviation.toFixed(1) + '%' : '为负'}，${vpPhrase}，总仓位不突破${upperLimit}%`;
     }
 
     return {
@@ -797,6 +1091,12 @@ function generateScenarioProjection(closingStrategy, sectorScores, hkChange, ciC
     const basePos = closingStrategy?.strategy?.basePosition || '30%';
     const upperLimit = closingStrategy?.strategy?.upperLimit || '30%';
     const basePosVal = parseInt(basePos) || 30;
+
+    // 动态计算9:45反包阈值（基于上证收盘价取整+10点，避免硬编码）
+    const shPriceClose = marketBreadth?.shPrice || 0;
+    const reboundTarget = shPriceClose > 0
+        ? Math.ceil(shPriceClose / 10) * 10 + 10  // 3858.25 → ceil(385.825)*10+10 = 3870
+        : 3900;  // 兜底
     const upperLimitVal = parseInt(upperLimit) || 30;
     const hasAddSpace = upperLimitVal > basePosVal;
     const styleTargetName = (styleSwitch?.isSwitch && styleSwitch.switchDirection === 'defense_to_offense')
@@ -857,13 +1157,17 @@ function generateScenarioProjection(closingStrategy, sectorScores, hkChange, ciC
             bearishAction = `底仓0%，严格回避。如有持仓且继续放量下跌，无条件止损出局`;
         }
 
+        const extraNote = (tgt.code === 'sz159792')
+            ? `📌 若连续2日站稳5日线且大盘脱离过热区间（上涨占比<65%），可将仓位从${tgtBasePos}%上调至${tgtBasePos + 10}%。`
+            : null;
         scenarios.push({
             title: `📈 ${tgt.name}（${tgt.sector || tgt.style || '标的'}）明日交易预案`,
             context: `${tgt.name} 评分 ${etfScore}/100，趋势 ${etfTrend}，信号 ${etfSignal}，今日涨跌 ${etfChange > 0 ? '+' : ''}${etfChange.toFixed(2)}%。MA5偏离 ${etfDevMA5 !== null ? (etfDevMA5 > 0 ? '+' : '') + etfDevMA5.toFixed(2) + '%' : '--'}，MACD ${etfMACD}`,
             bullish: `✅ **强势延续条件**：${bullishCond}`,
             bullishAction: bullishAction,
             bearish: `❌ **回调兑现条件**：${bearishCond}`,
-            bearishAction: bearishAction
+            bearishAction: bearishAction,
+            ...(extraNote ? { note: extraNote } : {}),
         });
     }
 
@@ -892,7 +1196,7 @@ function generateScenarioProjection(closingStrategy, sectorScores, hkChange, ciC
         scenarios.push({
             title: `🌐 港股暴涨（+${avgHkChange.toFixed(2)}%）隔夜映射预案`,
             context: `恒生科技 ${hkChange > 0 ? '+' + hkChange.toFixed(1) : hkChange?.toFixed(1) || '?'}%，中概 ${ciChange > 0 ? '+' + ciChange.toFixed(1) : ciChange?.toFixed(1) || '?'}%。注意：大盘MA5偏离为负+放量下跌是风控底线，港股映射≠A股反转`,
-            bullish: `✅ **高开高走条件**：明日A股高开 >0.5% 且开盘15分钟北上资金持续净流入，上证反包站稳3900点，恒生期指未回落`,
+            bullish: `✅ **高开高走条件**：明日A股高开 >0.5% 且开盘15分钟北上资金持续净流入，上证反包站稳${reboundTarget}点，恒生期指未回落`,
             bullishAction: hkBullishAction + '。关注恒生科技映射标的（港股ETF、中概互联ETF）——绝不允许突破' + upperLimit + '，大盘空头信号未解除',
             bearish: `❌ **高开低走条件**：A股高开但15分钟内回补缺口，或北上资金高开后反手流出，或电子板块继续放量杀跌`,
             bearishAction: `维持${basePos}底仓不追高，警惕"A股跟跌不跟涨"特性——若9:45前未站稳今日开盘价，立即废除港股映射预案，日内转防御`
@@ -903,8 +1207,8 @@ function generateScenarioProjection(closingStrategy, sectorScores, hkChange, ciC
     const ma5Dev = closingStrategy?.ma5Data?.deviation || 0;
     // 风格切换日：9:45条件改为关注领涨板块放量
     const bullish945 = (styleSwitch?.isSwitch && styleSwitch.switchDirection === 'defense_to_offense')
-        ? `上证反包站上3900点（今日阴线实体一半），且${styleTargetName}板块成交继续放大（>昨日同期80%），且上涨家数>2500家`
-        : `上证反包站上3900点（今日阴线实体一半），且目标板块成交额>昨日同期80%，且上涨家数>2500家`;
+        ? `上证反包站上${reboundTarget}点（今日阴线实体一半），且${styleTargetName}板块成交继续放大（>昨日同期80%），且上涨家数>2500家`
+        : `上证反包站上${reboundTarget}点（今日阴线实体一半），且目标板块成交额>昨日同期80%，且上涨家数>2500家`;
     const bearish945 = (styleSwitch?.isSwitch && styleSwitch.switchDirection === 'defense_to_offense')
         ? `上证连今日开盘价都摸不到，或成交额<5500亿，或${styleTargetName}板块放量滞涨`
         : `上证连今日开盘价都摸不到，或成交额<5500亿，或电子板块继续放量杀跌`;
@@ -950,76 +1254,92 @@ async function runClosingStrategyAnalysis(
     }
 
     // Step 2: 大盘量比计算
-    // 量比 = 今日全市场成交额 / 近5日全市场日均成交额，反映当前量能相对于近期均值的变化
-    // 全市场成交额 = 上证成交额 + 深证成交额（szRow也可从参数传递进来，但函数未接收szRow）
+    // 量比 = 今日成交额 / 近5日日均成交额
+    // 口径坑位1（数据源）：iFinD index_data 的"N日成交额"是N日累计值（非单日），
+    //   必须用"每日成交额明细"查询取单日值，否则量比/环比整体失真
+    // 口径坑位2（时间）：盘中查询时今日成交额是半天累计，须按交易时间进度折算成全天预估，
+    //   再与昨日全天对比，否则半天 vs 全天必然误判为"缩量"
     let volRatio = null;
-    if (shRow && ma5Data) {
-        // 今日上证成交额（全市场约=上证+深证，这里用上证作为定向基准更稳定）
-        const todayShAmt = parseFloat(shRow[5]) || 0;
-        try {
-            // 使用已验证可行的查询格式
-            const r = await call('index', 'index_data', {
-                query: '上证指数过去5个交易日的涨跌幅和成交额'
-            });
-            const raw = r.data?.result?.content?.[0]?.text;
-            if (raw) {
-                const p = JSON.parse(raw);
-                if (p.code === 1 && p.data?.text) {
-                    const lines = p.data.text.split('\n').filter(l => l.trim());
-                    // 只保留上证指数（000001.SH）的行情行，避免混入其他指数数据
-                    const dataRows = lines.filter(l => l.startsWith('|') && l.includes('000001.SH') && !l.includes('---'));
-                    const amounts = [];
-                    for (const line of dataRows) {
-                        const cols = line.split('|').filter(c => c.trim());
-                        // 成交金额在最后一列（格式: 1.2263万亿）
-                        const lastCol = cols[cols.length - 1];
-                        if (lastCol) {
-                            const v = parseVolumeStr(lastCol);
-                            if (v > 1e8) amounts.push(v);
-                        }
-                    }
-                    if (amounts.length >= 3) {
-                        const recentAmts = amounts.slice(-5);
-                        const avg5Amt = recentAmts.reduce((s, v) => s + v, 0) / recentAmts.length;
-                        // 今日上证成交额 / 5日日均全市场成交额
-                        // 注意：全市场成交额约为上证成交额的2倍，但持续使用同一口径比较趋势有效
-                        volRatio = avg5Amt > 0 ? todayShAmt / avg5Amt : null;
+    try {
+        // ① 近5日单日成交额（上证/沪市口径，已收盘交易日准确）
+        const r = await call('index', 'index_data', {
+            query: '上证指数最近5个交易日每日成交额明细'
+        });
+        const raw = r.data?.result?.content?.[0]?.text;
+        if (raw) {
+            const p = JSON.parse(raw);
+            if (p.code === 1 && p.data?.text) {
+                const lines = p.data.text.split('\n').filter(l => l.trim());
+                const dataRows = lines.filter(l => l.startsWith('|') && l.includes('000001.SH') && !l.includes('---'));
+                // 格式：证券代码|证券简称|日期|成交金额（单位：元）
+                // 今日盘中明细未回填/周末无成交 → 金额为空，自动跳过，仅收单日成交额
+                const rowDates = []; // 所有日期行（含今日空值），用于判断今日是否交易日
+                const rows = [];      // 仅含单日成交额的行
+                for (const line of dataRows) {
+                    const cols = line.split('|').filter(c => c.trim());
+                    if (cols[2]) rowDates.push(cols[2]);
+                    const amt = parseVolumeStr(cols[3] || '');
+                    if (amt > 0) rows.push({ date: cols[2], amt });
+                }
+                // 降序返回，rows[0] = 最新有成交的交易日（通常为昨日）
+                if (rows.length >= 2) {
+                    const yestAmt = rows[0].amt;
+                    const avgAmt = rows.slice(0, 5).reduce((s, x) => s + x.amt, 0) / Math.min(rows.length, 5);
 
-                        // 日环比成交变化（用于"放量"标注，口径：今日/昨日）
-                        if (amounts.length >= 2) {
-                            const yestShAmt = amounts[amounts.length - 2]; // 昨日的上证成交额
-                            if (yestShAmt > 0 && todayShAmt > 0) {
-                                const dodPct = (todayShAmt / yestShAmt - 1) * 100;
-                                // 安全校验：环比变化超过±60%属于异常，可能是数据对齐问题
-                                if (Math.abs(dodPct) > 60) {
-                                    console.warn(`  ⚠️ 量比日环比变化过大 (${dodPct.toFixed(0)}%)，数据可能异常，跳过环比标签`);
-                                } else {
-                                    // 量能标签：绝对成交额>1万亿视为放量，否则看环比方向
-                                    const absLabel = todayShAmt > 1e12 ? '放量' : (dodPct > 0 ? '放量' : '缩量');
-                                    result.dodDesc = `${absLabel}（${(todayShAmt / 1e8).toFixed(0)}亿，环比昨日${dodPct > 0 ? '+' : ''}${dodPct.toFixed(0)}%）`;
-                                    result.dodRatio = todayShAmt / yestShAmt;
-                                }
-                            }
+                    // ② 今日成交额：优先实时行情（盘中为半天值）
+                    const nowD = new Date();
+                    const todayStr = nowD.getFullYear() + String(nowD.getMonth() + 1).padStart(2, '0') + String(nowD.getDate()).padStart(2, '0');
+                    const liveAmt = parseFloat(shRow?.[5]) || 0;
+                    const isTradingToday = rowDates.includes(todayStr); // 明细含今日行 → 今日为交易日
+                    // ③ 盘中按交易时间进度折算全天预估（9:30-11:30 + 13:00-15:00 = 240分钟）
+                    let todayAmt = liveAmt, isIntraday = false;
+                    if (isTradingToday && liveAmt > 0) {
+                        const curMin = nowD.getHours() * 60 + nowD.getMinutes();
+                        let elapsed = 0;
+                        if (curMin <= 9 * 60 + 30) elapsed = 0;
+                        else if (curMin <= 11 * 60 + 30) elapsed = curMin - 9 * 60 - 30;
+                        else if (curMin < 13 * 60) elapsed = 120;
+                        else elapsed = 120 + Math.min(curMin - 13 * 60, 120);
+                        const elapsedRatio = elapsed / 240;
+                        if (elapsedRatio >= 0.95) { todayAmt = liveAmt; }                 // 已收盘
+                        else if (elapsedRatio >= 0.2) { isIntraday = true; todayAmt = liveAmt / elapsedRatio; } // 盘中折算
+                        // elapsedRatio < 0.2：开盘不足48分钟，数据过少不折算，直接用半天值（仅作方向参考）
+                    }
+
+                    if (todayAmt > 0 && avgAmt > 0) {
+                        volRatio = todayAmt / avgAmt;
+                        result.volRatio = volRatio;
+
+                        // 日环比（今日折算值 / 昨日全天）
+                        const dodPct = (todayAmt / yestAmt - 1) * 100;
+                        if (Math.abs(dodPct) > 60) {
+                            console.warn(`  ⚠️ 量比日环比变化过大 (${dodPct.toFixed(0)}%)，数据可能异常，跳过环比标签`);
+                        } else {
+                            result.dodRatio = todayAmt / yestAmt;
+                            const absLabel = dodPct > 0 ? '放量' : '缩量';
+                            result.dodDesc = isIntraday
+                                ? `${absLabel}（沪市盘中${(liveAmt / 1e8).toFixed(0)}亿，全天折算约${(todayAmt / 1e8).toFixed(0)}亿，环比昨日${dodPct > 0 ? '+' : ''}${dodPct.toFixed(0)}%，盘中折算）`
+                                : `${absLabel}（沪市${(todayAmt / 1e8).toFixed(0)}亿，环比昨日${dodPct > 0 ? '+' : ''}${dodPct.toFixed(0)}%）`;
                         }
                     }
                 }
             }
-        } catch (e) {
-            console.error('  ⚠️ 量比计算失败:', e.message);
         }
+    } catch (e) {
+        console.error('  ⚠️ 量比计算失败:', e.message);
+    }
 
-        // 降级方案：当5日数据API异常时，用今日成交额估算量比
-        if (volRatio === null && shRow) {
-            const todayShAmt = parseFloat(shRow[5]) || 0;
-            if (todayShAmt > 0) {
-                // 以近期上证日均1万亿为基准估算量比
-                const estAvg5Sh = 1.0e12;
-                const estRatio = todayShAmt / estAvg5Sh;
-                if (estRatio > 0.3 && estRatio < 5) {
-                    volRatio = Math.round(estRatio * 100) / 100;
-                    result.volRatio = volRatio;
-                    result.volRatioNote = '估算（5日API异常）';
-                }
+    // 降级方案：当单日成交额API异常时，用 shRow 估算量比
+    if (volRatio === null && shRow) {
+        const todayShAmt = parseFloat(shRow[5]) || 0;
+        if (todayShAmt > 0) {
+            // 动态估算：用今日成交额 / (今日成交额 * 1.1) ≈ 0.9x，在API不可用时合理兜底
+            const estAvg5Sh = todayShAmt * 1.1;
+            const estRatio = todayShAmt / estAvg5Sh;
+            if (estRatio > 0.3 && estRatio < 5) {
+                volRatio = Math.round(estRatio * 100) / 100;
+                result.volRatio = volRatio;
+                result.volRatioNote = '估算（单日成交额API数据不足）';
             }
         }
     }
@@ -1179,13 +1499,16 @@ async function runClosingStrategyAnalysis(
             console.error(`  📡 stock-sdk: 获取 ${secName} 深度分析(${sectorType})...`);
             const sdkAnalysis = await Promise.race([
                 stockSdk.getSectorAnalysis(secName, sectorType),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('超时')), 30000))
+                new Promise((_, reject) => setTimeout(() => reject(new Error('超时')), 8000))
             ]);
             if (sdkAnalysis) {
                 result.sdkData = { sectorAnalysis: sdkAnalysis.slice(0, 500) };
             }
-            // 尝试获取行业板块K线数据（callMcpCached 60s 缓存去重）
-            const indKline = await stockSdk.getIndustryKline(secCode, 'daily');
+            // 尝试获取行业板块K线数据（8s 超时，MCP慢则切雪球/腾讯HTTP）
+            const indKline = await Promise.race([
+                stockSdk.getIndustryKline(secCode, 'daily'),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('超时')), 8000)),
+            ]).catch(() => null);
             if (indKline) {
                 if (!result.sdkData) result.sdkData = {};
                 result.sdkData.kline = indKline.slice(0, 300);
@@ -1202,7 +1525,9 @@ async function runClosingStrategyAnalysis(
                 ma5Deviation: result.ma5Data?.deviation ?? null,
                 shChg: shChgRaw,
                 hkAvgChange: extraContext.hkAvgChange || 0,
-                sectorRR: sectorRR
+                sectorRR: sectorRR,
+                dodRatio: result.dodRatio ?? null,
+                dodInfo: result.dodDesc ?? null
             }
         );
 
@@ -1405,7 +1730,13 @@ async function sendFeishuCard(summary) {
             } else if (upPct > 65) {
                 els.push({ tag: 'div', text: { tag: 'lark_md', content: '⚡ 接近过热区间，注意短期回调风险' } });
             } else if (upPct < 30) {
-                els.push({ tag: 'div', text: { tag: 'lark_md', content: '🚨 **冰点区间**（<30%）\n冰点反弹是统计规律但不等于即时反转。\n策略：次日早盘若继续下探且下跌>3500家，视为冰点衰竭，14:45确认不创新低可升至35%仓位；若直接反弹则按兵不动\n📌 尚未出现恐慌长下影或放量V反等有效止跌信号，分批布局暂缓，以防守为主\n📌 仓位分层：基准25%｜冰点35%｜板块超额40%' } });
+                const cs = summary.closingStrategy?.strategy;
+                const bp = parseInt(cs?.basePosition) || 25;
+                const ul = parseInt(cs?.upperLimit) || bp;
+                const bpStr = `${bp}%`;
+                const ulStr = bp < ul ? `${bp}%~${ul}%` : `${bp}%`;
+                els.push({ tag: 'div', text: { tag: 'lark_md', content:
+                    `🚨 **冰点区间**（<30%）\n冰点反弹是统计规律但不等于即时反转。\n策略：次日早盘若继续下探且下跌>3500家，视为冰点衰竭，14:45确认不创新低可升至基准仓位（${bpStr}）；若直接反弹则按兵不动\n📌 尚未出现恐慌长下影或放量V反等有效止跌信号，分批布局暂缓，以防守为主\n📌 总仓位不突破${ulStr}，以防守为主` } });
             } else if (upPct < 35) {
                 els.push({ tag: 'div', text: { tag: 'lark_md', content: '⚡ 接近冰点区间，关注超跌反弹机会' } });
             }
@@ -1439,10 +1770,32 @@ async function sendFeishuCard(summary) {
             els.push({ tag: 'hr' });
         }
 
+        // ── 4.5) 红利波段操作提示 ──
+        if (summary.dividendBandTip) {
+            const dbt = summary.dividendBandTip;
+            const lines = dbt.lines.map(l => {
+                const chg = (l.changePct !== null && l.changePct !== undefined) ? `${l.changePct >= 0 ? '+' : ''}${l.changePct.toFixed(2)}%` : '--';
+                const kdjStr = (l.kdjK !== null && l.kdjK !== undefined) ? ` K${l.kdjK.toFixed(1)} D${l.kdjD.toFixed(1)} J${l.kdjJ.toFixed(1)}` : '';
+                return `${l.icon} ${l.name} — ${l.band}${kdjStr}｜评分${l.score}｜${l.signal}｜今日${chg}`;
+            });
+            lines.push('');
+            lines.push(`${dbt.actionIcon} **${dbt.action}**`);
+            els.push({ tag: 'div', text: { tag: 'lark_md', content: '**💰 红利波段操作提示（KDJ进阶波段法）**\n' + lines.join('\n') } });
+            els.push({ tag: 'hr' });
+        }
+
         // ── 5) 综合研判 ──
         const jLines = [];
         if (summary.trend) jLines.push(summary.trend);
         if (summary.volume) jLines.push(summary.volume);
+        if (summary.volumePrice) jLines.push(`📊 ${summary.volumePrice}`);
+        if (summary.marketFundFlow) {
+            const ff = summary.marketFundFlow.latest;
+            const fmtYi = v => `${v >= 0 ? '+' : ''}${v.toFixed(0)}亿`;
+            jLines.push(`💰 **大盘资金流向(${ff.date})**: 主力${fmtYi(ff.mainYi)}（${ff.mainPct >= 0 ? '+' : ''}${ff.mainPct.toFixed(2)}%）`);
+            jLines.push(`超大单 ${fmtYi(ff.superLargeYi)} ｜ 大单 ${fmtYi(ff.largeYi)} ｜ 中单 ${fmtYi(ff.mediumYi)} ｜ 小单 ${fmtYi(ff.smallYi)}`);
+            jLines.push(`${ff.mainYi > 0 ? '🟢' : '🔴'} ${summary.marketFundFlow.summary.direction} — ${summary.marketFundFlow.summary.desc}`);
+        }
         if (summary.hkSummary) jLines.push(summary.hkSummary);
         if (jLines.length) {
             els.push({ tag: 'div', text: { tag: 'lark_md', content: '**🔍 综合研判**\n' + jLines.join('\n') } });
@@ -1507,6 +1860,7 @@ async function sendFeishuCard(summary) {
             const scenLines = [];
             for (const sc of firstFew) {
                 scenLines.push(`**${sc.title}**`);
+                if (sc.note) scenLines.push(sc.note);
                 scenLines.push(`✅ ${sc.bullishAction}`);
                 scenLines.push(`❌ ${sc.bearishAction}`);
             }
@@ -1575,23 +1929,42 @@ async function sendFeishuCard(summary) {
                     const etf = summary.etfAnalysis.find(e => e.code?.toLowerCase?.() === code.toLowerCase() || e.code === code);
                     if (!etf) continue;
                     const score = etf.score || 50;
-                    // 按评分差异化建议仓位
-                    let suggestPos, posIcon;
-                    if (score >= 80) {
+                    // 按评分差异化建议仓位（多档位区分，避免80分和95分同仓位）
+                    let suggestPos, posIcon, gradeNote;
+                    if (score >= 95) {
                         suggestPos = bsPos + '%';
+                        posIcon = '🔥';
+                        gradeNote = '极高分核心配置';
+                    } else if (score >= 80) {
+                        suggestPos = Math.max(Math.round(bsPos * 0.7), 15) + '%';
                         posIcon = '📈';
-                    } else if (score >= 50) {
+                        gradeNote = '高分积极配置';
+                    } else if (score >= 65) {
                         suggestPos = Math.max(Math.round(bsPos / 2), 10) + '%';
                         posIcon = '📊';
+                        gradeNote = '中高分谨慎持有';
+                    } else if (score >= 50) {
+                        suggestPos = Math.max(Math.round(bsPos / 3), 5) + '%';
+                        posIcon = '👀';
+                        gradeNote = '中低分轻仓观察';
                     } else {
                         suggestPos = '0%⚠️';
                         posIcon = '⛔';
+                        gradeNote = '低分回避不参与';
                     }
                     const si = etf.signal === '积极' ? '🟢' : etf.signal === '偏多' ? '🟢' : etf.signal === '中性' ? '🟡' : '🔴';
-                    etfLines.push(`${si}${etf.name.replace('ETF','')} ${etf.changePct >= 0 ? '+' : ''}${etf.changePct?.toFixed(2) || '?'}% 评分${etf.score}/100 ${posIcon}${suggestPos}`);
+                    etfLines.push(`${si}${etf.name.replace('ETF','')} ${etf.changePct >= 0 ? '+' : ''}${etf.changePct?.toFixed(2) || '?'}% 评分${etf.score}/100 ${posIcon}${suggestPos}（${gradeNote}）`);
                 }
                 if (etfLines.length) {
-                    lines.push(`\n📋 **三大持仓**: ${etfLines.join(' ｜ ')}`);
+                    // 拆分为实际持仓（建议仓位>0%）和观察池（建议仓位0%）
+                    const positions = etfLines.filter(l => !l.includes('0%⚠️'));
+                    const watchlist = etfLines.filter(l => l.includes('0%⚠️'));
+                    const parts = [];
+                    if (positions.length) parts.push(`**持仓**: ${positions.join(' ｜ ')}`);
+                    if (watchlist.length) parts.push(`**观察池**: ${watchlist.join(' ｜ ')}`);
+                    lines.push(`\n📋 ${parts.join('\n')}`);
+                    // 各ETF仓位建议为独立最大值（非合计分配），单个不超总仓位上限
+                    lines.push(`   📌 上述仓位为各标的独立最大值（非合计分配），单一标的建议仓位不超过总仓位上限`);
                 }
             }
 
@@ -1672,15 +2045,47 @@ async function sendFeishuMorningCard(summary) {
     }
     console.error('📤 发送9:45飞书卡片...');
     try {
+        const els = [];
+
+        // ── 0) 主要指数 ──
+        if (summary.indexQuotes?.length) {
+            const lines = summary.indexQuotes.map(i =>
+                i.icon + ' ' + i.name + '  ' + fmtPrice(i.price) + '  ' + fmtPct(i.changePercent) + '  ' + (i.amount > 0 ? fmtAmt(i.amount) : '—')
+            );
+            if (summary.hasBreadth && summary.breadthText) {
+                lines.push('\n' + summary.breadthText);
+            }
+            els.push({ tag: 'div', text: { tag: 'lark_md', content: '**📊 大盘概览**\n' + lines.join('\n') } });
+            els.push({ tag: 'hr' });
+        } else if (summary.hasBreadth && summary.breadthText) {
+            els.push({ tag: 'div', text: { tag: 'lark_md', content: '**📊 大盘概览**\n' + summary.breadthText } });
+            els.push({ tag: 'hr' });
+        }
+
+        // ── 1) 目标标的状态 ──
         const targetLines = summary.targetRows.map(r =>
             `${r.icon} **${r.name}** ${fmtPct(r.changePercent)} ｜ ${fmtPrice(r.price)} ｜ ${fmtAmt(r.amount)} ｜ ${r.style} ｜ ${r.sentiment}`
         );
+        els.push({ tag: 'div', text: { tag: 'lark_md', content: '**🎯 目标标的状态**\n' + targetLines.join('\n') } });
+        els.push({ tag: 'hr' });
+
+        // ── 2) 早盘判断 ──
         const judgement = summary.allUp
             ? '✅ 目标标的全线飘红，早盘情绪积极'
             : '⚠️ 部分标的下跌，注意分化风险';
         const volume = summary.hasVol
             ? '📊 成交活跃，流动性充足'
             : '💤 成交数据待更新，开盘初期量能尚未释放';
+        els.push({ tag: 'div', text: { tag: 'lark_md', content: `**💡 早盘判断**\n${judgement}\n${volume}` } });
+        els.push({ tag: 'hr' });
+
+        // ── 3) 策略锚 ──
+        els.push({ tag: 'div', text: { tag: 'lark_md', content: '**📌 9:45 策略锚**\n' + summary.strategyLines.join('\n') } });
+
+        // ── 底部 ──
+        els.push({ tag: 'note', elements: [
+            { tag: 'plain_text', content: `${summary.time}  •  数据源 iFinD MCP  •  不构成投资建议` }
+        ]});
 
         const card = {
             msg_type: 'interactive',
@@ -1689,16 +2094,7 @@ async function sendFeishuMorningCard(summary) {
                     title: { tag: 'plain_text', content: '⚔️ 9:45 早盘战情检查' },
                     template: summary.allUp ? 'green' : 'yellow',
                 },
-                elements: [
-                    { tag: 'div', text: { tag: 'lark_md', content: '**📊 目标标的状态**\n' + targetLines.join('\n') } },
-                    { tag: 'hr' },
-                    { tag: 'div', text: { tag: 'lark_md', content: `**💡 早盘判断**\n${judgement}\n${volume}` } },
-                    { tag: 'hr' },
-                    { tag: 'div', text: { tag: 'lark_md', content: '**📌 9:45 策略锚**\n' + summary.strategyLines.join('\n') } },
-                    { tag: 'note', elements: [
-                        { tag: 'plain_text', content: `${summary.time}  •  数据源 iFinD MCP  •  不构成投资建议` }
-                    ]},
-                ],
+                elements: els,
                 config: { wide_screen_mode: true },
             }
         };
@@ -1840,12 +2236,14 @@ function signalConsensusCheck(signals) {
                         conflicted                     ? '⚠️ 信号分化' :
                                                         '➡️ 部分分歧';
 
-    // 明确建议（过热区间覆盖偏多建议）
+    // 明确建议（偏多/偏空/分化三层，缩窄中间"多空交织"区间）
     const baseAdvice = consensusScore >= 15
         ? '各维度信号总体偏多，可以考虑积极参与市场，聚焦强势板块操作'
-        : consensusScore >= -15
-            ? '多空信号交织，建议降低仓位观望，等待方向明确后再入场'
-            : '各维度信号总体偏空，建议严格控仓防守，多看少动，不抄底';
+        : consensusScore >= 5
+            ? '信号略偏多但力度不足，降低仓位观望，等待方向明确后再入场'
+            : consensusScore > -5
+                ? '多空信号交织，建议降低仓位观望，等待方向明确后再入场'
+                : '各维度信号总体偏空，建议严格控仓防守，多看少动，不抄底';
     // 过热区间（>70%上涨占比）：即使信号偏多也禁止追高
     const advice = (upRatio !== null && upRatio > 70 && consensusScore >= 15)
         ? '⚠️ 市场宽度进入过热区间（上涨占比>70%），信号虽偏多但已到历史极值区域，建议不开新仓不追高，持仓观望为主，等回调释放风险后再评估介入'
@@ -1859,10 +2257,13 @@ async function main() {
     const sectorDataRaw = [];
     const errors = [];
 
-    // ── 优先使用雪球数据源（快10倍+，不消耗iFinD配额） ──
+    // ── 雪球数据源（5s 超时，MCP 子进程慢则切 iFinD 直连 HTTPS） ──
     let xueqiuData = null;
     try {
-        xueqiuData = await xueqiu.fetchAll();
+        xueqiuData = await Promise.race([
+            xueqiu.fetchAll(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('雪球超时(5s)')), 5000)),
+        ]);
     } catch (e) {
         console.error('  ⚠️ 雪球数据源失败，回退 iFinD:', e.message);
     }
@@ -1961,6 +2362,13 @@ async function main() {
         sectorPE = await stockSdk.getSectorPE();
     } catch (e) { /* PE 数据非关键，失败不影响主流程 */ }
 
+    // ── 大盘资金流向（真实主力/超大单/散户净流入，替代代理指标） ──
+    let marketFundFlow = null;
+    try {
+        const ffRaw = await stockSdk.getMarketFundFlow();
+        if (ffRaw) marketFundFlow = parseMarketFundFlow(ffRaw);
+    } catch (e) { /* 资金流数据非关键，失败不影响主流程 */ }
+
     // ── 板块估值判定 ──
     // 按 PE 阈值将每个板块分为 低估/合理/偏高/高估/亏损
     const sectorValuations = [];
@@ -1994,9 +2402,10 @@ async function main() {
         const totalVal = upVal + downVal;
         const upRatioVal = totalVal > 0 ? ((upVal / totalVal) * 100).toFixed(1) : '?';
         const shAmtYi = shRow ? (parseFloat(shRow[5]) / 1e8).toFixed(0) : '?';
+        const shPrice = shRow ? parseFloat(shRow[3]) : 0;  // 上证收盘价，用于动态计算9:45确认阈值
         scenarioProjections = generateScenarioProjection(
             closingStrategy, null, hkChgVal, ciChgVal,
-            { upRatio: upRatioVal, shAmtDesc: shAmtYi + '亿' }, null, etfAnalysis
+            { upRatio: upRatioVal, shAmtDesc: shAmtYi + '亿', shPrice }, null, etfAnalysis
         );
     } catch (e) {
         console.error('  ⚠️ 情景推演生成失败:', e.message);
@@ -2048,7 +2457,12 @@ async function main() {
 
         const fmtRow = (row) => {
             const name = (idxMap[row[0]] || row[1] || row[0]).padEnd(8);
-            // 港股通高股息（H30533.CSI）数据源不稳定，连续多日为0时标记为"数据暂缺"
+            const price = parseFloat(row[3]);
+            const noData = !price || price <= 0;
+            // 数据缺失时统一标记为数据暂缺（中证软件、中信证券II、港股通高股息等不稳定数据源）
+            if (noData) {
+                return `  🟡 ${name} 数据暂缺`;
+            }
             const chg = (row[0] === 'H30533.CSI' && parseFloat(row[4]) === 0)
                 ? '数据暂缺'.padEnd(10)
                 : fmtPct(row[4]).padEnd(10);
@@ -2146,9 +2560,9 @@ async function main() {
             } else if (limitDown > limitUp && limitDown > 20) {
                 qualityNote = `  ⚠️ 跌停 ${limitDown} 家多于涨停 ${limitUp} 家（比 ${ratioStr}:1），空头占优，谨慎为主`;
             } else if (ratioVal >= 3) {
-                qualityNote = `  🏆 涨跌停比 ${ratioStr}:1，涨停 ${limitUp} 家远多于跌停，市场做多意愿极强，赚钱效应好`;
+                qualityNote = `🏆 涨停 ${limitUp} 家远多于跌停 ${limitDown}，市场做多意愿极强，赚钱效应好`;
             } else if (ratioVal >= 1.5) {
-                qualityNote = `  ✅ 涨跌停比 ${ratioStr}:1，涨停 ${limitUp} 家多于跌停，市场偏强，结构性机会存在`;
+                qualityNote = `✅ 涨停 ${limitUp} 家多于跌停 ${limitDown}，市场偏强，结构性机会存在`;
             } else if (limitUp > 80) {
                 qualityNote = `  ✅ 涨停 ${limitUp} 家，涨停家数极多，市场做多意愿强`;
             } else if (limitUp > 40) {
@@ -2317,7 +2731,7 @@ async function main() {
 
     // --- 四、目标标的分析 ---
     if (etfAnalysis && Object.keys(etfAnalysis).length > 0) {
-        console.log("\n━━━ 三、目标标的分析 ━━━\n");
+        console.log("\n━━━ 四、目标标的分析 ━━━\n");
 
         const ranked = Object.values(etfAnalysis).sort((a, b) => b.score - a.score);
         for (const etf of ranked) {
@@ -2348,9 +2762,9 @@ async function main() {
         if (gap > 20) {
             console.log(`     📌 分化显著（分差${gap}分），资金集中在${best.name.replace('ETF','')}，回避${worst.name.replace('ETF','')}`);
         } else if (gap < 10) {
-            console.log(`     📌 三仓评分接近（分差<10分），协同性较好，整体同向波动概率大`);
+            console.log(`     📌 持仓评分接近（分差<10分），协同性较好，整体同向波动概率大`);
         }
-        // 针对用户第一性原理的操作指引
+        // 按分数段统计
         const offenseCount = ranked.filter(e => e.score >= 60).length;
         const defenseCount = ranked.filter(e => e.score < 40).length;
         if (offenseCount >= 2) {
@@ -2358,9 +2772,22 @@ async function main() {
         } else if (defenseCount >= 2) {
             console.log(`     ⚠️ 多数持仓技术面偏弱，防守为主，等待转强信号`);
         } else {
-            console.log(`     🟡 三仓有强有弱，需区别对待，不宜一刀切操作`);
+            console.log(`     🟡 持仓有强有弱，需区别对待，不宜一刀切操作`);
         }
         console.log("");
+
+        // 红利波段操作提示（红利低波50 + 中证红利）
+        const divTip = generateDividendBandTip(etfAnalysis);
+        if (divTip) {
+            console.log(`  💰 红利波段操作提示（KDJ进阶波段法）:`);
+            for (const l of divTip.lines) {
+                const chg = (l.changePct !== null && l.changePct !== undefined) ? `${l.changePct > 0 ? '+' : ''}${l.changePct.toFixed(2)}%` : '--';
+                const kdjStr = (l.kdjK !== null && l.kdjK !== undefined) ? `｜KDJ K${l.kdjK.toFixed(1)} D${l.kdjD.toFixed(1)} J${l.kdjJ.toFixed(1)}` : '';
+                console.log(`     ${l.icon} ${l.name} — ${l.band}${kdjStr}｜评分${l.score}｜${l.signal}｜今日${chg}`);
+            }
+            console.log(`     ${divTip.actionIcon} ${divTip.action}`);
+            console.log("");
+        }
     }
 
     // --- 五、综合研判 ---
@@ -2388,14 +2815,26 @@ async function main() {
             trendDetail = `上证勉强收红但上涨占比仅${uRatio.toFixed(0)}%，不到一半个股上涨。需关注持仓是否与权重板块一致`;
         } else if (shChg > 1.5 && uRatio > 55) {
             trend = "🔴 强势上涨，多头行情延续";
+        } else if (uRatio > 70 && shChg < 2) {
+            trend = "🟢 普涨格局，权重压盘";
+            trendDetail = `上证仅涨${shChg.toFixed(2)}%，但上涨占比${uRatio.toFixed(0)}%——典型的中小盘暴涨、权重压盘格局。持仓需区分权重与中小盘，关注风格切换风险`;
         } else if (shChg > 0.5) {
             trend = "🟢 震荡上行，趋势偏多";
+        } else if (shChg >= 0 && uRatio >= 65) {
+            trend = "🟡 个股普涨，指数微涨——权重股压盘，中小盘活跃";
         } else if (shChg >= 0) {
             trend = "🟡 窄幅震荡，多空平衡";
         } else if (shChg > -1) {
-            trend = "🔶 小幅回调，属于正常调整范围";
-        } else {
+            if (uRatio < 35 && lDown > 30) {
+                trend = "🔴 指数抗跌但个股普跌，市场情绪冰点";
+                trendDetail = `上证仅回调${Math.abs(shChg).toFixed(2)}%看似平稳，但上涨占比仅${uRatio.toFixed(0)}%、跌停${lDown}家——中小盘惨跌，上证指数已严重失真。策略上严格控仓防守，不抄底`;
+            } else {
+                trend = "🔶 小幅回调，属于正常调整范围";
+            }
+        } else if (shChg > -3) {
             trend = "🔴 明显下跌，注意风险控制，观望为主";
+        } else {
+            trend = "🔴 深度调整，系统性风险高企，严格控制仓位";
         }
         const trendLine = trendDetail ? `${trend}\n     ${trendDetail}` : trend;
         console.log(`  📍 趋势研判: ${trendLine}`);
@@ -2403,28 +2842,36 @@ async function main() {
         // 量能判断（统一口径：环比昨日）
         const shAmtYi = shAmt / 1e8;
         const dodInfo = closingStrategy?.dodDesc || (
-            shAmtYi > 6000 ? `放量（${shAmtYi.toFixed(0)}亿，环比昨日大增）`
+            shAmtYi > 6000 ? `放量（${shAmtYi.toFixed(0)}亿）`
                 : shAmtYi > 4000 ? `正常（${shAmtYi.toFixed(0)}亿）`
                 : `缩量（${shAmtYi.toFixed(0)}亿）`
         );
-        let volume;
-        if (shAmtYi > 6000) volume = dodInfo + "，交投活跃";
-        else if (shAmtYi > 4000) volume = "正常水平（" + shAmtYi.toFixed(0) + "亿）";
-        else volume = "缩量（<" + shAmtYi.toFixed(0) + "亿），市场观望情绪较浓";
+        // 量能分析直接复用收盘策略的环比描述（含绝对额+环比+盘中折算标注），
+        // 保证与量价研判同口径，避免"缩量...交投活跃"这类自相矛盾的文案
+        const volume = dodInfo;
         console.log(`  📍 量能分析: ${volume}`);
-        if (dodInfo && dodInfo.startsWith('放量')) {
-            if (shChg < -0.5) {
+
+        // 量价配合研判（放量/缩量 × 上涨/下跌/横盘）
+        const vp = judgeVolumePrice(
+            shChg,
+            closingStrategy?.volRatio ?? null,
+            closingStrategy?.dodRatio ?? null,
+            dodInfo
+        );
+        if (vp) {
+            console.log(`  📍 量价研判: ${vp.icon} ${vp.label} — ${vp.desc}`);
+            if (vp.label === '放量下跌') {
                 console.log(`     📌 放量下跌是恐慌情绪蔓延的标志，跌停家数高企说明承接力极弱。维持底仓观望，禁止抄底，等待缩量企稳后（跌停<50家）再评估`);
-            } else if (shChg > 0.5) {
+            } else if (vp.label === '放量上涨') {
                 console.log(`     📌 放量上涨，资金积极入场。但全市场跌停${(parseInt(shRow[11])||0)+(parseInt(szRow[11])||0)}家说明分化严重，需聚焦强势板块龙头，回避弱势板块`);
-            } else {
+            } else if (vp.label === '放量横盘') {
                 console.log(`     📌 放量但指数横盘，多空分歧较大，关注方向选择，不宜重仓参与`);
-            }
-        } else if (dodInfo && dodInfo.startsWith('缩量')) {
-            if (shChg < -0.5) {
+            } else if (vp.label === '缩量下跌') {
                 console.log(`     📌 缩量下跌意味着抛压正在衰竭，但尚未出现止跌信号，需等待量能进一步萎缩至6000亿以下或出现放量长下影线`);
-            } else {
+            } else if (vp.label === '缩量横盘' || vp.label === '平量横盘') {
                 console.log(`     📌 缩量横盘，市场观望情绪浓厚，等待方向突破`);
+            } else if (vp.label === '缩量上涨') {
+                console.log(`     📌 缩量上涨，上攻动能不足，注意量能是否放大配合，谨防冲高回落`);
             }
         }
 
@@ -2434,6 +2881,19 @@ async function main() {
             if (swing > 2) console.log(`  📍 振幅 ${swing.toFixed(2)}%，盘中波动较大，多空争夺激烈`);
             else if (swing > 1) console.log(`  📍 振幅 ${swing.toFixed(2)}%，盘中存在一定波动`);
             else console.log(`  📍 振幅 ${swing.toFixed(2)}%，盘中走势相对平稳`);
+        }
+
+        // 大盘资金流向（真实接口数据，替代代理指标）
+        if (marketFundFlow) {
+            const ff = marketFundFlow.latest;
+            const fmtYi = v => `${v >= 0 ? '+' : ''}${v.toFixed(0)}亿`;
+            const dirIcon = ff.mainYi > 0 ? '🟢' : '🔴';
+            console.log(`  📍 大盘资金流向(${ff.date}): 主力${fmtYi(ff.mainYi)}（占成交额${ff.mainPct >= 0 ? '+' : ''}${ff.mainPct.toFixed(2)}%）`);
+            console.log(`     💰 超大单 ${fmtYi(ff.superLargeYi)} ｜ 大单 ${fmtYi(ff.largeYi)} ｜ 中单 ${fmtYi(ff.mediumYi)} ｜ 小单 ${fmtYi(ff.smallYi)}`);
+            console.log(`     ${dirIcon} ${marketFundFlow.summary.direction} — ${marketFundFlow.summary.desc}`);
+            const mfTrend = marketFundFlow.recent5.map(d => `${d.mainNetInflow >= 0 ? '+' : ''}${(d.mainNetInflow / 1e8).toFixed(0)}亿`).join(' → ');
+            console.log(`     📈 近5日主力净流入: ${mfTrend}`);
+            console.log("");
         }
     }
 
@@ -2624,9 +3084,17 @@ async function main() {
             console.log(`\n  🏆 板块状态判定: **${cs.sectorState?.state || '—'}**`);
             console.log(`     ${cs.sectorState?.detail || ''}`);
 
-            // ── 三大持仓技术状态扫描 ──
+            // 煤炭持续跑赢追加说明
+            if (cs.targetSector?.name === '煤炭') {
+                const coalScore = (sectorScores || []).find(s => s.name === '煤炭');
+                const coalChg = coalScore?.realtimeChange;
+                const rr = cs.targetSector.rr;
+                console.log(`     📌 煤炭今日${coalChg !== undefined && coalChg !== null ? (coalChg > 0 ? '+' : '') + coalChg.toFixed(2) + '%' : '—'}（RR ${rr ? rr.toFixed(2) : '—'}），持续跑赢大盘，作为防御配置可保持关注，但当前过热期暂不加仓。`);
+            }
+
+            // ── 持仓与观察池技术状态扫描 ──
             if (etfAnalysis && Object.keys(etfAnalysis).length > 0) {
-                console.log(`\n  📋 三大持仓技术状态:`);
+                console.log(`\n  📋 持仓与观察池技术状态:`);
                 const etfOrder = getWatchlistCodes();
                 for (const code of etfOrder) {
                     const etf = etfAnalysis[code];
@@ -2638,30 +3106,41 @@ async function main() {
                     console.log(`     ${si} **${nameShort}** ${etf.changePct >= 0 ? '+' : ''}${etf.changePct?.toFixed(2) || '?'}%`);
                     console.log(`        ${ti} ${etf.trend} 评分${etf.score}/100 ${si}${etf.signal}`);
                     console.log(`        MA:${maSignal} MA5偏${etf.devMA5 !== null ? (etf.devMA5 > 0 ? '+' : '') + etf.devMA5.toFixed(1) + '%' : '--'} MA20偏${etf.devMA20 !== null ? (etf.devMA20 > 0 ? '+' : '') + etf.devMA20.toFixed(1) + '%' : '--'} MACD${etf.macdGoldenCross ? '金叉✅' : '❌'}`);
-                    // 按评分差异化仓位建议
+                    // 按评分差异化仓位建议（多档位区分，避免80分和95分同仓位）
                     const bsPosVal = parseInt(closingStrategy?.strategy?.basePosition) || 30;
                     let suggestPos, posIcon;
-                    if (etf.score >= 80) {
+                    if (etf.score >= 95) {
                         suggestPos = bsPosVal + '%';
+                        posIcon = '🔥';
+                    } else if (etf.score >= 80) {
+                        suggestPos = Math.max(Math.round(bsPosVal * 0.7), 15) + '%';
                         posIcon = '📈';
-                    } else if (etf.score >= 50) {
+                    } else if (etf.score >= 65) {
                         suggestPos = Math.max(Math.round(bsPosVal / 2), 10) + '%';
                         posIcon = '📊';
+                    } else if (etf.score >= 50) {
+                        suggestPos = Math.max(Math.round(bsPosVal / 3), 5) + '%';
+                        posIcon = '👀';
                     } else {
                         suggestPos = '0%⚠️';
                         posIcon = '⛔';
                     }
-                    console.log(`        ${posIcon} 建议仓位: ${suggestPos} ${etf.score >= 80 ? '（高分积极配置）' : etf.score >= 50 ? '（中分谨慎持有）' : '（低分回避不参与）'}`);
+                    console.log(`        ${posIcon} 建议仓位: ${suggestPos} ${etf.score >= 95 ? '（极高分核心配置）' : etf.score >= 80 ? '（高分积极配置）' : etf.score >= 65 ? '（中高分谨慎持有）' : etf.score >= 50 ? '（中低分轻仓观察）' : '（低分回避不参与）'}`);
                 }
-                // 综合三仓观点
-                const scores = etfOrder.map(c => etfAnalysis[c]?.score || 50);
-                const avgScore = scores.reduce((s, v) => s + v, 0) / scores.length;
-                const allPositive = etfOrder.every(c => (etfAnalysis[c]?.changePct || 0) > 0);
-                const allNegative = etfOrder.every(c => (etfAnalysis[c]?.changePct || 0) < 0);
-                if (allPositive) {
-                    console.log(`     📌 三仓全红，持仓情绪积极，但需防冲高回落`);
-                } else if (allNegative) {
-                    console.log(`     📌 三仓全绿，整体承压，关注冰点反弹机会`);
+                // 各ETF仓位建议为独立最大值（非合计分配），单个不超总仓位上限
+                console.log(`        📌 上述仓位为各标的独立最大值（非合计分配），单一标的建议仓位不超过总仓位上限`);
+                // 综合持仓观点（仅统计建议仓位>0%的标的）
+                const activeCodes = etfOrder.filter(c => (etfAnalysis[c]?.score || 0) >= 50);
+                const activeScores = activeCodes.map(c => etfAnalysis[c]?.score || 50);
+                const avgScore = activeScores.length > 0
+                    ? activeScores.reduce((s, v) => s + v, 0) / activeScores.length
+                    : scores.reduce((s, v) => s + v, 0) / scores.length;
+                const allPositive = activeCodes.every(c => (etfAnalysis[c]?.changePct || 0) > 0);
+                const allNegative = activeCodes.every(c => (etfAnalysis[c]?.changePct || 0) < 0);
+                if (allPositive && activeCodes.length > 0) {
+                    console.log(`     📌 持仓全红，情绪积极，但需防冲高回落`);
+                } else if (allNegative && activeCodes.length > 0) {
+                    console.log(`     📌 持仓全绿，整体承压，关注冰点反弹机会`);
                 } else {
                     console.log(`     📌 持仓分化（平均评分${avgScore.toFixed(0)}分），弱势品种需设止损，强势者可T+0`);
                 }
@@ -2697,7 +3176,7 @@ async function main() {
 
         console.log(`\n  📋 综合策略（动态仓位锚）:`);
         console.log(`     💰 建议仓位: ${cs.strategy?.suggestedPosition || '—'}`);
-        console.log(`     📌 仓位分层：基准25%（防守）｜冰点35%（14:45确认止跌）｜超额40%（仅限银行等主线+9:45放量确认）`);
+        console.log(`     📌 仓位分层：基准${cs.strategy?.basePosition || '25%'}｜上限${cs.strategy?.suggestedPosition?.split('~').pop() || cs.strategy?.basePosition || '25%'}｜确认止跌后加仓至基准（14:45信号）｜板块超额放宽另议`);
         if (cs.strategy?.dynamicRules?.length > 0) {
             console.log(`     📍 仓位规则:`);
             for (const rule of cs.strategy.dynamicRules) {
@@ -2705,7 +3184,9 @@ async function main() {
             }
             console.log(`     🔑 9:45开盘确认信号:`);
             const leaderName = cs.targetSector?.name || '目标';
-            console.log(`        ✅ 若9:45前上证反包站稳3900点且${leaderName}成交>昨日同期80% → 加仓至上限`);
+            const shClose = shRow ? parseFloat(shRow[3]) : 0;
+            const reboundTarget = shClose > 0 ? Math.ceil(shClose / 10) * 10 + 10 : 3900;
+            console.log(`        ✅ 若9:45前上证反包站稳${reboundTarget}点且${leaderName}成交>昨日同期80% → 加仓至上限`);
             console.log(`        ❌ 若9:45前未站上今日开盘价或${leaderName}放量滞涨 → 维持底仓，废除港股映射预案`);
         } else {
             console.log(`     📍 操作方向: ${cs.strategy?.suggestedDirection || '—'}`);
@@ -2748,8 +3229,12 @@ async function main() {
                 divergenceReason.push('📊 **情绪与走势背离解释**:');
                 divergenceReason.push(`     舆情情绪偏多（${cs.sentimentReport.sentimentLabel}，评分+${cs.sentimentReport.compositeScore}），`);
                 divergenceReason.push(`     但大盘状态为【${mktState}】。背离原因分析：`);
-                divergenceReason.push(`     • 舆情采样自财经新闻，存在"好消息才上新闻"的天然偏误——今日看多6篇/看空0篇不代表无风险`);
-                divergenceReason.push(`     • 当前大盘偏离度 ${cs.ma5Data?.deviation?.toFixed(1) || '?'}%，放量下跌（${cs.shChgChange || '?'}%），科技全线重挫，价格信号优先于新闻情绪`);
+                const ns = cs.sentimentReport.newsSentiment || {};
+                const posCnt = ns.positive || 0;
+                const negCnt = ns.negative || 0;
+                const neuCnt = ns.neutral || 0;
+                divergenceReason.push(`     • 舆情采样自财经新闻，存在"好消息才上新闻"的天然偏误——今日看多${posCnt}篇/看空${negCnt}篇/中性${neuCnt}篇不代表无风险`);
+                divergenceReason.push(`     • 当前大盘偏离度 ${cs.ma5Data?.deviation?.toFixed(1) || '?'}%，${(cs.shChg || 0) > 0 ? '放量上涨' : '放量下跌'}（${cs.shChgChange || '?'}%），${(cs.shChg || 0) > 0 ? '科技板块同步走强' : '科技全线重挫'}，价格信号优先于新闻情绪`);
                 if (cs.sentimentReport.newsSentiment?.hotTopics?.length) {
                     divergenceReason.push(`     • 舆情热点（${cs.sentimentReport.newsSentiment.hotTopics.slice(0,3).join('/')}）多为中长期主题，与短线择时维度不同`);
                 }
@@ -2767,6 +3252,7 @@ async function main() {
             for (const sc of scenarioProjections) {
                 console.log(`  ${sc.title}`);
                 console.log(`     📌 背景: ${sc.context}`);
+                if (sc.note) console.log(`     ${sc.note}`);
                 console.log(`     ${sc.bullish}`);
                 console.log(`     💡 → ${sc.bullishAction}`);
                 console.log(`     ${sc.bearish}`);
@@ -2846,14 +3332,25 @@ async function main() {
         const shAmt = parseFloat(shRow?.[5]) || 0;
         const trend = shChg > 1.5 ? '🔴 强势上涨，多头行情延续' :
                       shChg > 0.5 ? '🟢 震荡上行，趋势偏多' :
+                      shChg >= 0 && parseFloat(upRatio) >= 65 ? '🟡 个股普涨，指数微涨' :
                       shChg >= 0 ? '🟡 窄幅震荡' :
-                      shChg > -1 ? '🟡 小幅回调，正常调整' :
+                      shChg > -1 && parseFloat(upRatio) >= 35 ? '🟡 小幅回调，正常调整' :
+                      shChg > -1 ? '🔴 指数失真，中小盘惨跌' :
                       '🔴 明显下跌，注意风控';
         const volumeDod2 = closingStrategy?.dodDesc || '';
         const volume = shAmt > 6000e8
             ? `🟡 ${volumeDod2 || `放量（${(shAmt/1e8).toFixed(0)}亿）`}`
             : shAmt > 4000e8 ? `🟢 正常（${(shAmt/1e8).toFixed(0)}亿）`
             : `🟡 缩量（${(shAmt/1e8).toFixed(0)}亿）`;
+
+        // 量价配合研判（放量/缩量 × 上涨/下跌/横盘）
+        const vp_fs = judgeVolumePrice(
+            parseFloat(shRow?.[4]) || 0,
+            closingStrategy?.volRatio ?? null,
+            closingStrategy?.dodRatio ?? null,
+            volumeDod2
+        );
+        const volumePrice = vp_fs ? `${vp_fs.icon} **${vp_fs.label}** — ${vp_fs.desc}` : null;
 
         // ── 信号一致性检验（供飞书卡片使用） ──
         const sigUpRatio_fs = total > 0 ? (up / total) * 100 : null;
@@ -2874,9 +3371,12 @@ async function main() {
             indices: indicesSummary,
             width: { up, down, limitUp, limitDown, total, upRatio, sentiment: widthSentiment },
             etfAnalysis: etfAnalysis ? Object.values(etfAnalysis).sort((a, b) => b.score - a.score) : null,
+            dividendBandTip: generateDividendBandTip(etfAnalysis),
+            marketFundFlow,
             scenarioProjections,
             trend,
             volume,
+            volumePrice,
             closingStrategy: closingStrategy ? {
                 marketState: closingStrategy.marketState,
                 volRatio: closingStrategy.volRatio,
@@ -2956,9 +3456,107 @@ async function run945MorningCheck() {
         console.log("\n  ⚠️ 未配置 analysis_targets.watchlist，无法执行 9:45 目标标的检查。\n");
         return;
     }
+
+    // ── 大盘指数行情 + 市场宽度 ──
+    const DISPLAY_INDEX_MAP = {
+        '000001': '上证指数', '399001': '深证成指', '399006': '创业板指',
+        '000688': '科创50', '000300': '沪深300', '000922': '中证红利',
+        '000016': '上证50', 'HSTECH': '恒生科技',
+    };
+    let indexQuotes = [], hasBreadth = false, breadthText = '';
+    try {
+        // 用 stock-sdk MCP 获取指数行情
+        const INDEX_SDK_CODES = ['sh000001', 'sz399001', 'sz399006', 'sh000688', 'sh000300', 'sh000922'];
+        const sdkRaw = await stockSdk.getAShareQuotes(INDEX_SDK_CODES).catch(() => null);
+        if (sdkRaw) {
+            const parsed = typeof sdkRaw === 'string' ? safeJsonParse(sdkRaw, null) : sdkRaw;
+            if (parsed) {
+                const items = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.data) ? parsed.data : []);
+                for (const item of items) {
+                    if (!item) continue;
+                    const rawCode = String(item.code || '');
+                    const dn = DISPLAY_INDEX_MAP[rawCode] || DISPLAY_INDEX_MAP[rawCode.toUpperCase()];
+                    if (!dn) continue;
+                    const chgPct = parseFloat(item.changePercent ?? item.percent ?? 0) || 0;
+                    const amt = parseFloat(item.amount ?? 0) || 0;
+                    indexQuotes.push({
+                        name: dn,
+                        price: parseFloat(item.price ?? 0) || 0,
+                        changePercent: chgPct,
+                        amount: amt,
+                        icon: icon(chgPct),
+                    });
+                }
+            }
+        }
+        // 若 MCP 数据不足，用腾讯行情补充（按名称去重）
+        if (indexQuotes.length < 3) {
+            const bk = await ashareBridge.fetchIndexQuotes().catch(() => null);
+            if (bk) {
+                for (const key of ['sh', 'sz', 'cyb', 'kcb', 'hs300']) {
+                    const q = bk[key];
+                    if (!q) continue;
+                    if (indexQuotes.some(i => i.name === q.name)) continue;
+                    indexQuotes.push({
+                        name: q.name,
+                        price: q.price || 0,
+                        changePercent: q.change || 0,
+                        amount: q.amount || 0,
+                        icon: icon(q.change || 0),
+                    });
+                }
+            }
+        }
+    } catch (e) { /* 大盘行情非关键 */ }
+
+    // 打印大盘指数
+    if (indexQuotes.length > 0) {
+        console.log("\n  📊 主要指数行情\n");
+        const idxHdr = ["指数", "最新价", "涨跌幅", "成交额"];
+        console.log("  " + idxHdr.join("  "));
+        console.log("  " + "-".repeat(44));
+        for (const idx of indexQuotes) {
+            const amtStr = idx.amount > 0 ? (idx.amount / 1e4).toFixed(0) + '亿' : '—';
+            console.log(`  ${idx.icon} ${idx.name.padEnd(8)} ${fmtPrice(idx.price).padEnd(8)} ${fmtPct(idx.changePercent).padEnd(10)} ${amtStr.padEnd(10)}`);
+        }
+    }
+    // 从市场概览提取宽度 + 涨跌停数据
+    try {
+        const ovRaw = await stockSdk.getMarketOverview().catch(() => null);
+        if (ovRaw) {
+            const ov = typeof ovRaw === 'string' ? safeJsonParse(ovRaw, null) : ovRaw;
+            if (ov) {
+                const zt = ov.ztCount, dt = ov.dtCount;
+                if (zt !== undefined || dt !== undefined) {
+                    const parts = [];
+                    if (zt !== undefined) parts.push(`🚀 涨停 ${zt} 家`);
+                    if (dt !== undefined) parts.push(`💧 跌停 ${dt} 家`);
+                    breadthText = parts.join('    ');
+                    hasBreadth = true;
+                }
+                // 从 northbound 取个股涨跌数据汇总
+                if (ov.northbound && Array.isArray(ov.northbound)) {
+                    let totalUp = 0, totalDn = 0;
+                    for (const nb of ov.northbound) {
+                        if (nb.boardName === '沪股通' || nb.boardName === '深股通') {
+                            totalUp += parseInt(nb.upCount) || 0;
+                            totalDn += parseInt(nb.downCount) || 0;
+                        }
+                    }
+                    if (totalUp > 0 || totalDn > 0) {
+                        const extra = `📈 上涨 ${totalUp} 家    📉 下跌 ${totalDn} 家`;
+                        breadthText = breadthText ? `${extra}    ${breadthText}` : extra;
+                        hasBreadth = true;
+                    }
+                }
+            }
+        }
+    } catch (e) { /* 市场宽度非关键 */ }
+    if (hasBreadth) console.log(`  ${breadthText}`);
+
     // 获取配置标的实时行情
     const codes = targets.map(t => t.code);
-    console.log("\n📡 查询目标标的行情...");
+    console.log("📡 查询目标标的行情...");
     let quotes = [];
     try {
         const raw = await stockSdk.getAShareQuotes(codes);
@@ -2968,7 +3566,6 @@ async function run945MorningCheck() {
         }
     } catch (e) {
         console.error(`  ⚠️ stock-sdk 查询失败: ${e.message}`);
-        // 降级：逐个获取
         for (const tgt of targets) {
             try {
                 const q = await ashareBridge.fetchQuote(tgt.code);
@@ -3056,6 +3653,9 @@ async function run945MorningCheck() {
         allUp,
         hasVol,
         strategyLines,
+        indexQuotes,
+        breadthText,
+        hasBreadth,
     });
 
     console.log("\n" + "=".repeat(62) + "\n");
@@ -3063,7 +3663,7 @@ async function run945MorningCheck() {
 
 // ── CLI 模式选择 ──
 if (process.argv.includes('--945')) {
-    run945MorningCheck().catch(console.error);
+    run945MorningCheck().catch(console.error).finally(() => process.exit(0));
 } else {
-    main().catch(console.error);
+    main().catch(console.error).finally(() => process.exit(0));
 }

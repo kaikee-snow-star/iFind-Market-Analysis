@@ -78,6 +78,11 @@ const HARDCODED_INDUSTRY_BK = {
     "石油石化": "BK0464",
 };
 
+// 固定追踪题材板块——即使不在当日热门前 10 也始终出现在报告中
+const ALWAYS_TRACKED_CONCEPTS = [
+    { name: "通信", code: "BK1215" },
+];
+
 // ── 并发限制器 ──
 class ConcurrencyLimiter {
     constructor(limit) {
@@ -430,7 +435,17 @@ function buildConceptCodes(concepts, topN = 10) {
     // 防止过滤过头：如果全被过滤掉就回退到原始列表
     const candidates = filtered.length > 0 ? filtered : concepts;
     const sorted = [...candidates].sort((a, b) => (a.rank || 999) - (b.rank || 999));
-    return sorted.slice(0, topN).map(c => [c.code, c.name]);
+    const dynamic = sorted.slice(0, topN).map(c => [c.code, c.name]);
+
+    // 合并固定追踪题材板块（去重，确保始终在列表中）
+    const seen = new Set(dynamic.map(([code]) => code));
+    for (const ac of ALWAYS_TRACKED_CONCEPTS) {
+        if (!seen.has(ac.code)) {
+            dynamic.push([ac.code, ac.name]);
+            seen.add(ac.code);
+        }
+    }
+    return dynamic;
 }
 
 /**
